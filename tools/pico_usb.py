@@ -47,7 +47,8 @@ DEV_BY_LABEL = "/dev/disk/by-label"
 PROC_MOUNTS = "/proc/mounts"
 PART_MARK = "-part"                    # by-id name of a partition
 POLL_S = 0.5                           # how often wait / mount --wait look
-AUTOMOUNT_GRACE_S = 5.0                # drive seen but not mounted: give the desktop this long
+AUTOMOUNT_GRACE_S = 30.0               # drive seen but not mounted: give the desktop this long
+                                       # (over ssh udisksctl mount asks for a password)
 DATA_PORT_INDEX = 1                    # CDC ports in interface order: console, data (boot.py)
 READ_CHUNK = 4096
 HEARTBEAT_KEYS = ("build", "project", "built")
@@ -291,7 +292,7 @@ def cmd_mount(a, uids):
         if kind == "need" and need_since is None:
             need_since = now
         done = kind == "mount" or now >= end or (
-            kind == "need" and now - need_since >= min(AUTOMOUNT_GRACE_S, a.wait))
+            kind == "need" and now - need_since >= min(a.automount, a.wait))
         if done:
             break
         time.sleep(POLL_S)
@@ -332,6 +333,8 @@ def main(argv):
     ap.add_argument("--label", default=os.environ.get("PICO_LABEL", LABEL))
     ap.add_argument("--timeout", type=float, default=0.0)
     ap.add_argument("--wait", type=float, default=0.0)
+    ap.add_argument("--automount", type=float,
+                    default=float(os.environ.get("DEPLOY_AUTOMOUNT_S") or AUTOMOUNT_GRACE_S))
     a = ap.parse_args(argv)
     uids = pinned_uids(a.project, a.uid)
     return {"wait": cmd_wait, "mount": cmd_mount, "readback": cmd_readback}[a.what](a, uids)

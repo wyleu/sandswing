@@ -72,7 +72,7 @@ ask() {
 STAGE=start
 on_exit() {
   local rc=$?
-  [[ "$rc" -eq 0 || "$DRY" -eq 1 ]] && return
+  [[ "$rc" -eq 0 || "$DRY" -eq 1 || "$STAGE" == finished ]] && return
   echo >&2
   echo "Stopped (stage: $STAGE). To put things back by hand:" >&2
   case "$STAGE" in

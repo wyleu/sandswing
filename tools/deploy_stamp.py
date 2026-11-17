@@ -2,9 +2,10 @@
 # deploy_stamp.py -- which build is this tree?  The answer deploy.sh writes
 # into src/build_info.py (GIT, the short hash, "+" when src/ differs from it).
 #
-# In a git checkout git answers.  A copy without .git (raspberrypi's rsync
-# copy, made by tools/deploy-remote.sh) answers from build_stamp.txt, which
-# deploy-remote.sh writes on sandbells2 from git just before the rsync:
+# build_stamp.txt answers first: deploy-remote.sh writes it on sandbells2
+# from git just before the rsync, and raspberrypi's copy may hold an old .git
+# of its own that rsync never updates (it stamped "33ff692+").  git answers
+# only with no stamp, or when the stamp is older than this repo's own HEAD:
 #
 #   python3 tools/deploy_stamp.py write ROOT        # sandbells2: write the stamp
 #   python3 tools/deploy_stamp.py hash ROOT         # print GIT ("87fd39e", "87fd39e+")
@@ -136,25 +137,44 @@ def write_stamp(root, host=None, now=None):
     return st
 
 
+def stamp_is_older_than_head(root, st):
+    """True when this checkout's own git has the stamp's commit as a strict
+    ancestor of HEAD: a stamp left behind in a live repo (sandbells2 after
+    more commits), so git knows better.  A stale .git that has never seen the
+    stamp's commit (raspberrypi's old copy) -> False: the stamp wins."""
+    commit = st.get(K_COMMIT)
+    head = _git(root, "rev-parse", "HEAD")
+    if not commit or not head or head == commit:
+        return False
+    return _git_ok(root, "merge-base", "--is-ancestor", commit, head)
+
+
 def current(root):
-    """-> (stamp dict, source, note).  git first; else build_stamp.txt, with
-    "+" added when the files differ from the digest it recorded."""
-    st = from_git(root)
-    if st is not None:
-        return st, SOURCE_GIT, "from git"
+    """-> (stamp dict, source, note).  build_stamp.txt first, with "+" added
+    when the files differ from the digest it recorded; git only when there
+    is no stamp (or the stamp is older than this repo's own HEAD)."""
     st = read_stamp(root)
-    if st is None:
-        return ({K_GIT: UNKNOWN, K_DESCRIBE: UNKNOWN, K_DIRTY: "?"}, SOURCE_NONE,
-                "no .git and no %s: build unknown" % STAMP_NAME)
-    note = "from %s (written %s on %s)" % (STAMP_NAME, st.get(K_WRITTEN, "?"),
-                                          st.get(K_HOST, "?"))
-    st = dict(st)
-    if st.get(K_DIGEST) and st[K_DIGEST] != src_digest(root):
-        if not st[K_GIT].endswith(DIRTY_MARK):
-            st[K_GIT] += DIRTY_MARK
-        st[K_DIRTY] = "1"
-        note += "; src/ here differs from it, so marked " + DIRTY_MARK
-    return st, SOURCE_STAMP, note
+    if st is not None and not stamp_is_older_than_head(root, st):
+        note = "from %s (%s, written %s on %s)" % (
+            STAMP_NAME, st.get(K_DESCRIBE, st[K_GIT]), st.get(K_WRITTEN, "?"), st.get(K_HOST, "?"))
+        st = dict(st)
+        if st.get(K_DIGEST) and st[K_DIGEST] != src_digest(root):
+            if not st[K_GIT].endswith(DIRTY_MARK):
+                st[K_GIT] += DIRTY_MARK
+            st[K_DIRTY] = "1"
+            note += "; src/ here differs from it, so marked " + DIRTY_MARK
+        if is_git(root):
+            note += "; this folder's own .git (HEAD %s) not used" % _git(
+                root, "rev-parse", "--short=%d" % SHORT_HASH, "HEAD")
+        return st, SOURCE_STAMP, note
+    gst = from_git(root)
+    if gst is not None:
+        note = "from git (%s)" % gst[K_DESCRIBE]
+        if st is not None:
+            note += "; %s is older than HEAD, not used" % STAMP_NAME
+        return gst, SOURCE_GIT, note
+    return ({K_GIT: UNKNOWN, K_DESCRIBE: UNKNOWN, K_DIRTY: "?"}, SOURCE_NONE,
+            "no %s and no .git: build unknown" % STAMP_NAME)
 
 
 def build_info_text(st, project, built):

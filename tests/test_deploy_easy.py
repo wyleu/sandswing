@@ -145,6 +145,42 @@ def test_git_wins_over_a_stale_stamp_and_no_stamp_is_unknown():
     r.done()
 
 
+def stale_git_copy(r):
+    """raspberrypi's copy: the fresh rsync plus an old .git of its own
+    (unrelated history rsync never updates)."""
+    cp = r.copy("stale")
+    git(cp, "init", "-q")
+    git(cp, "add", "tools/files.txt")
+    git(cp, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "old copy")
+    return cp, git(cp, "rev-parse", "--short=7", "HEAD")
+
+
+@case
+def test_stale_git_plus_fresh_stamp_gives_the_stamp():
+    r = Repo()
+    DS.write_stamp(r.root)
+    cp, old = stale_git_copy(r)
+    got, source, note = DS.current(cp)
+    assert source == DS.SOURCE_STAMP and got[DS.K_GIT] == r.short != old, (got, note)
+    assert "own .git (HEAD %s) not used" % old in note, note
+    r.edit(cp)                                         # changed since the stamp: "+"
+    got, source, note = DS.current(cp)
+    assert source == DS.SOURCE_STAMP and got[DS.K_GIT] == r.short + "+", (got, note)
+    os.remove(os.path.join(cp, DS.STAMP_NAME))         # no stamp: git, said so
+    got, source, note = DS.current(cp)
+    assert source == DS.SOURCE_GIT and got[DS.K_GIT].startswith(old) and note.startswith("from git"), note
+    r.done()
+
+
+@case
+def test_stamp_of_head_in_the_live_repo_is_used():
+    r = Repo()
+    DS.write_stamp(r.root)
+    got, source, _ = DS.current(r.root)
+    assert source == DS.SOURCE_STAMP and got[DS.K_GIT] == r.short, got
+    r.done()
+
+
 @case
 def test_settings_json_never_digested():
     r = Repo()
@@ -186,6 +222,23 @@ def test_deploy_from_the_copy_stamps_the_real_build():
     assert 'GIT="%s"' % r.short in text, text
     assert "build: from build_stamp.txt" in out and "33ff692" not in out, out
     assert "Ctrl-D" not in out or "not Ctrl-D" in out, out
+    r.done()
+
+
+@case
+def test_deploy_on_a_copy_with_a_stale_git_stamps_the_real_build():
+    r = Repo()
+    DS.write_stamp(r.root)
+    cp, old = stale_git_copy(r)
+    dest = fake_board(r.tmp)
+    p = subprocess.run(["bash", os.path.join(cp, "tools", "deploy.sh"), "--dest", dest],
+                       capture_output=True, text=True, timeout=RUN_TIMEOUT_S, env=r.env(),
+                       stdin=subprocess.DEVNULL)
+    out = p.stdout + p.stderr
+    assert p.returncode == 0, out
+    assert "build: from build_stamp.txt" in out and "build %s " % r.short in out, out
+    assert 'GIT="%s"' % r.short in open(os.path.join(dest, "build_info.py")).read()
+    assert SECRET not in out
     r.done()
 
 

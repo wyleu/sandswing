@@ -165,8 +165,13 @@ Settings: `tools/deploy-remote.conf`, overridden by
 `DEPLOY_DIR`, ...). It needs passwordless ssh to raspberrypi; if ssh fails it
 prints the one-time `ssh-copy-id wyleu@raspberrypi`.
 
-`tools/deploy.sh` takes the build from git, or from `build_stamp.txt` where
-there is no `.git` (adding `+` if the files differ from it). It picks the
+`tools/deploy.sh` takes the build from `build_stamp.txt` when there is one
+(adding `+` if the files differ from it), even if the folder has a `.git`:
+raspberrypi's copy has an old `.git` of its own that rsync never updates.
+git is used only with no stamp, or when the stamp's commit is older than the
+repo's own HEAD. The `build:` line says which. It waits up to 30 s
+(`DEPLOY_AUTOMOUNT_S`) for the desktop to mount the drive; only then does it
+mount it itself, and over ssh udisks asks for wyleu's password. It picks the
 drive whose USB serial is the pinned UID (`tools/pico_usb.py`) and ignores a
 stale `CIRCUITPY` / `CIRCUITPY1` mount left from an earlier plug-in.
 Never Ctrl-D after a deploy (MemoryError): press RUN.

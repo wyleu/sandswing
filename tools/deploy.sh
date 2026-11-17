@@ -106,6 +106,8 @@ find_drive() {
   line="$(python3 "$ROOT/tools/pico_usb.py" mount --project "$PROJECT" --label "$LABEL" --wait "$1")"
   IFS=$'\t' read -r kind DEV MP RO <<<"$line"
   if [[ "$kind" == need ]]; then
+    # the desktop normally mounts it; over ssh udisks asks for this user's password
+    echo "the desktop has not mounted $DEV; mounting it (udisks may ask for $USER's password)" >&2
     udisksctl mount -b "$DEV" >/dev/null || true
     line="$(python3 "$ROOT/tools/pico_usb.py" mount --project "$PROJECT" --label "$LABEL")"
     IFS=$'\t' read -r kind DEV MP RO <<<"$line"
