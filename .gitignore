@@ -32,3 +32,4 @@ sd/
 archive/
 firmware/
 src/build_info.py
+build_stamp.txt

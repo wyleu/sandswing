@@ -135,6 +135,42 @@ instead of the `CIRCUITPY` label and leaves it mounted.
 
 `tools/files.txt` is the list. Logging on the Pico is off unless you add `farm_log.py`. Capture serial on the Pi.
 
+## Deploy from sandbells2 (one command)
+
+The Pi 3s cannot write the Pico (USB write fault), so raspberrypi writes it.
+On sandbells2, from this repo:
+
+```bash
+cd /home/sandbells/Code/Sandbells/sandswing && tools/deploy-remote.sh
+```
+
+It refuses uncommitted tracked changes (`--allow-dirty` overrides, stamped
+`+`), writes `build_stamp.txt` (git hash, describe, dirty, a digest of the
+deployed files), rsyncs to `wyleu@raspberrypi:sandswing-ec1ca9c` (never
+`src/settings.json`, never `.git`), stops `pico-log` there, then asks:
+
+1. `Move the Pico USB to raspberrypi, then press Enter` -- waits for the Pico
+   (USB serial = the pinned UID) and runs `tools/deploy.sh` there.
+2. `Press RUN on the concentrator, then press Enter` -- only if the drive is
+   read-only; one retry, then it stops.
+3. `Press RUN, move the USB back to sandbells2, then press Enter` -- waits for
+   the Pico, starts `pico-log` on raspberrypi, stops `sandbells-ingest-serial`
+   (sudo) to read the build from the serial heartbeat, restarts
+   `sandbells-ingest-serial` and `sandbells-ingest-midi` (sudo), and says
+   `confirmed`, `MISMATCH` or `NOT CONFIRMED`.
+
+`--dry-run` prints the steps; `-- --settings` passes arguments to deploy.sh.
+Settings: `tools/deploy-remote.conf`, overridden by
+`~/.config/sandpico/deploy-remote.conf` or the environment (`DEPLOY_HOST`,
+`DEPLOY_DIR`, ...). It needs passwordless ssh to raspberrypi; if ssh fails it
+prints the one-time `ssh-copy-id wyleu@raspberrypi`.
+
+`tools/deploy.sh` takes the build from git, or from `build_stamp.txt` where
+there is no `.git` (adding `+` if the files differ from it). It picks the
+drive whose USB serial is the pinned UID (`tools/pico_usb.py`) and ignores a
+stale `CIRCUITPY` / `CIRCUITPY1` mount left from an earlier plug-in.
+Never Ctrl-D after a deploy (MemoryError): press RUN.
+
 ## Confirm host == Pico
 
 ```bash
@@ -142,9 +178,9 @@ git rev-parse --short HEAD
 mpremote connect /dev/ttyACM0 fs cat :build_info.py
 ```
 
-Same short hash. Serial after Ctrl-D should print `SANDSWING <hash> <date>` from `code.py` (before this it said `CIRCUITPY`).
+Same short hash. Serial after RUN should print `SANDSWING <hash> <date>` from `code.py` (before this it said `CIRCUITPY`).
 
-Dirty `src/` still copies; the stamp is the last commit. Clean tree + deploy + matching hash = current.
+Dirty `src/` still copies; the stamp is the last commit with `+`. Clean tree + deploy + matching hash = current.
 
 ## Serial and logs (Pi, not Pico)
 
