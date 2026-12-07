@@ -10,13 +10,24 @@
 #   follow sense follows laser 0/full/0             (Green <-> Blue/White strap)
 #   pull_follow sense follows internal pull UP/DOWN (nothing drives Blue/White)
 #   thr_toggle  sense changes as Orange swept       (LM393 in circuit)
+#   sense_hi    Blue/White high with either pull     (the board's 4.7 k pull-up
+#               holds it: nothing on the head drives it)
+#
+# head_laser: a production test point, a head with only its laser side
+# built (no LM393, no PT): laser current, Blue/White held high by the board
+# pull-up only, nothing on Orange.  The concentrator runs its laser (PWM,
+# live drive from the sandheads page) and takes no strokes from it.  A full
+# new head is told apart by thr_toggle (its LM393 follows the Orange sweep);
+# a full head whose comparator never switches, or whose Blue/White conductor
+# is open, looks the same as laser-only and is shown as a laser test too.
 #
 # TODO(spec section 4, C1-C8): this is the draft's fault-first order.  The
 # spec wants Empty-first evidence steps (C5 loopback waggle/ramp, C6 head
 # exists, C7 rest hint, C8 "head_pending"), with old/new decided only in the
 # reflector stage (R2).  See sandswing_code_changes.md section A.
 from signal_bands import (COUNTS_PER_MA, FLOOR_COUNTS, LB_RATIO_MIN,
-                          UNLOADED_MIN, TRIGGER_LOAD_MIN)
+                          UNLOADED_MIN, TRIGGER_LOAD_MIN, LASER_FAULT_MA,
+                          LASER_EXPECTED_MA, LASER_PRESENT_FRAC)
 
 
 def _f(x, nd=2):
@@ -27,14 +38,17 @@ def _f(x, nd=2):
         return str(x)
 
 
-def classify_socket(m, expected_ma=5.0, floor=FLOOR_COUNTS):
+HEAD_LASER = "head_laser"
+
+
+def classify_socket(m, expected_ma=LASER_EXPECTED_MA, floor=FLOOR_COUNTS):
     """Return (kind, reasons).  kind in: loopback, trigger, head_new,
-    head_old, empty, fault.  Signature thresholds are first guesses, to be
+    head_old, head_laser, empty, fault.  Signature thresholds are first guesses, to be
     tuned on the bench.  reasons[0] is one readable line that ends with the
     measurement(s) that decided it, e.g. "(l50 0.12 < 0.20)"."""
     why = []
     di = m.get("di_ma", 0.0)
-    laser_min = 0.4 * expected_ma
+    laser_min = LASER_PRESENT_FRAC * expected_ma
     laser = di >= laser_min
     r50 = m.get("r50", 0.0)
     strap_b = r50 >= LB_RATIO_MIN
@@ -60,10 +74,11 @@ def classify_socket(m, expected_ma=5.0, floor=FLOOR_COUNTS):
     if x > 0.02:
         return "fault", ["GP28 moves with the laser: Orange crossed with a "
                          "laser conductor (x %s > 0.02)" % _f(x, 3)]
-    if di > 60.0:
+    if di > LASER_FAULT_MA:
         return "fault", ["huge 'laser' step: pins 6-3 DC-shorted (Ethernet "
                          "magnetics?), Green shorted to Green/White, or "
-                         "laser short. Drive OFF (%s mA > 60)" % _f(di, 1)]
+                         "laser short. Drive OFF (%s mA > %s)"
+                         % (_f(di, 1), _f(LASER_FAULT_MA, 0))]
     if strap_b and laser:
         return "fault", ["Orange strapped to Green/White AND laser current: "
                          "inter-pair short in a head cable (r50 %s, %s mA)"
@@ -106,6 +121,10 @@ def classify_socket(m, expected_ma=5.0, floor=FLOOR_COUNTS):
     if laser:
         if m.get("thr_toggle"):
             return "head_new", ["laser current, sense follows Orange sweep "
+                                "(%s mA)" % _f(di, 1)]
+        if m.get("sense_hi") and l50 >= UNLOADED_MIN:
+            return HEAD_LASER, ["laser test: laser current, no PT side "
+                                "(Blue/White held high, Orange unloaded) "
                                 "(%s mA)" % _f(di, 1)]
         if not m.get("pull_follow", True):
             return "head_old", ["laser current, sense driven (emitter 10 k), "

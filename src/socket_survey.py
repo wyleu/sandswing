@@ -8,6 +8,7 @@ import asyncio
 from loopback_test import LoopbackSelfTest
 from socket_classify import classify_socket
 from laser_measure import counts_to_ma
+from signal_bands import LASER_EXPECTED_MA
 from connector_boards import DEFAULT_BOARDS, board_of, apply_boards
 from adc_avg import avg as _avg
 
@@ -73,7 +74,7 @@ class SocketSurvey(LoopbackSelfTest):
 
         return m
 
-    async def classify(self, bell, expected_ma=5.0):
+    async def classify(self, bell, expected_ma=LASER_EXPECTED_MA):
         m = await self.measure(bell)
         kind, why = classify_socket(m, expected_ma)
         if kind == "loopback":

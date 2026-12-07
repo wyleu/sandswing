@@ -58,8 +58,12 @@ LASER_FINE_PER_PCT = 2         # fine step = half a percent
 LASER_FINE_STEP = FULL // (PCT * LASER_FINE_PER_PCT)    # 327
 LASER_MAX_MA = 60.0
 
-ACTIVE_KINDS = ("head_new", "head_old")
-NO_THRESHOLD_KINDS = ("head_old",)
+ACTIVE_KINDS = ("head_new", "head_old", "head_laser")
+NO_THRESHOLD_KINDS = ("head_old", "head_laser")
+# laser side only (socket_classify.HEAD_LASER): drive and laser mA, nothing
+# that needs the PT side (threshold, sweep, line-up save, chatter)
+LASER_TEST_KINDS = ("head_laser",)
+WHY_LASER_TEST = "laser test head: no PT side"      # heads_cc.WHY code 24
 
 TUNE_MIN_GAP_MS = 200          # at most one adjustment per head per this
 # Laser mA: the laser current is chopped by its PWM (1 kHz), so a quick
@@ -434,6 +438,8 @@ class Tuner:
             return "survey running"
         if self.sweep_ch == ch:
             return "sweep running"
+        if cmd == "tune" and k in LASER_TEST_KINDS:
+            return WHY_LASER_TEST
         if cmd == "tune" and k in NO_THRESHOLD_KINDS:
             return "old head has no threshold"
         last = self.last_adj.get(ch)
@@ -549,6 +555,9 @@ class Tuner:
     def read_pt(self, ch):
         """The raw PT level (GP27, no mux) when ch is the wired channel; no
         other channel has one.  -> (volts, spread) or None."""
+        if self.kind_of(ch) in LASER_TEST_KINDS:
+            self.pt.pop(ch, None)            # no PT side: GP27 would read a floating wire
+            return None
         pt = getattr(self.host, "pt_level", None)
         got = pt.for_ch(ch) if pt is not None else None
         if got is not None:

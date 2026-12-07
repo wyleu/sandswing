@@ -78,7 +78,8 @@ WHY = (("bad label", 19), ("not an active head", 1), ("tower not quiet", 2), ("s
        ("nothing to do", 13), ("not an align command", 13), ("too long", 13),
        ("no light", 14), ("stopped", 15), ("no PT wire", 16), ("sweep running", 17),
        ("not saved", 18), ("near threshold", 20), ("pwm out of range", 21),
-       ("pwm not changed", 22), ("no chatter test", 23))
+       ("pwm not changed", 22), ("no chatter test", 23),
+       ("laser test head", 24))
 WHY_OTHER = 127
 MAX_MSGS = 16                  # CCs in one report (a full one, and a slot one, is 15)
 LABEL_MAX = 8                  # = head_store.LABEL_MAX (test_head_store checks)

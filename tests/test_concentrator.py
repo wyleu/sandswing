@@ -369,6 +369,52 @@ def watch_empty(app, fh, plug_head):
     return {"watch": res}
 
 
+def laser_test(app, fh, state):
+    """ch1 = a laser-only head (laser side built, no LM393 / PT): survey
+    kind head_laser, laser lit, drive adjustable, threshold refused; Blue/
+    White sits high (board pull-up) so no stroke, no MIDI, tower quiet.
+    Then its PT side is fitted (Blue/White now driven): the first edge is a
+    plug change, and the re-survey finds a new head."""
+    import concentrator
+    import tune
+    res = {"boot_heads": list(app.head), "laser8": fh.pwm[8].duty_cycle,
+           "ring_laser_only": app.ring.status().get("laser_only"),
+           "hb_chan0": app.heartbeat_doc(count=False)["body"]["chan"][0]}
+    sent = []
+    concentrator.send = lambda obj, keep=True: sent.append(obj)
+    notes = []
+    real_send = app.ring._send
+    app.ring._send = lambda ch, on, t_ms=None: (notes.append((ch, on)), real_send(ch, on, t_ms))
+    for _ in range(5):
+        app.poll_sense()
+        app.tower.poll()
+        app._tower_step()
+    res["tower_quiet"] = app.tower.tower
+    res["doubt_quiet"] = app.survey_state.status()["doubt"]
+    res["drive"] = app.tune.handle("drive", 0, "drive_step", -1)
+    res["laser8_after"] = fh.pwm[8].duty_cycle
+    app.tune.last_adj.clear()
+    res["thr"] = app.tune.handle("tune", 0, "thr_step", -1)
+    res["get"] = app.tune.handle("tune_get", 0, None, None)
+    # the PT side is fitted: the LM393 now drives Blue/White (low = light on the PT)
+    state["laser_only"] = False
+    state["trip"] = True
+    app.poll_sense()
+    app.tower.poll()
+    app._tower_step()
+    res["doubt_edge"] = app.survey_state.status()["doubt"]
+    res["tower_edge"] = app.tower.tower
+    state["trip"] = False
+    run_survey(app, "plug", channel=0)
+    res["heads_fitted"] = list(app.head)
+    res["laser8_fitted"] = fh.pwm[8].duty_cycle
+    res["strokes"] = len([e for e in sent if e.get("type") == "stroke"])
+    res["notes"] = notes
+    res["ring_strokes0"] = app.ring.strokes[0]
+    res["why_text"] = tune.WHY_LASER_TEST
+    return {"laser": res}
+
+
 def link(app):
     """Heartbeat frame, LED holdover/nosync, Wi-Fi loss -> rejoin -> back,
     and the silent-link radio reset (fake farm_ws functions)."""
@@ -791,7 +837,7 @@ def why(app, fh, sent, lines):
 def child(scenario, src, extra):
     fh = child_setup(src, extra)
     out = {"ok": False}
-    state = {"trip": False}
+    state = {"trip": False, "laser_only": scenario == "laser"}
 
     def plug_head():
         # ch1 = a new head: laser current on GP26 when selected and lit;
@@ -804,6 +850,8 @@ def child(scenario, src, extra):
             return 700 + (1490 if (lit and t.current == 0) else 0)
 
         def bw():
+            if state["laser_only"]:
+                return True          # nothing on the head drives it: the board pull-up holds it high
             if state["trip"]:
                 return False
             # trip above 75 % FS so the mid-rail default (32768) stays at rest
@@ -813,7 +861,7 @@ def child(scenario, src, extra):
 
     try:
         pressed = {"on": scenario in ("trigger_held", "trigger_held_gnd")}
-        if scenario == "head":
+        if scenario in ("head", "laser"):
             plug_head()
         if scenario in ("trigger", "trigger_held", "trigger_held_gnd"):
             plug_trigger(fh, pressed, to_ground=scenario == "trigger_held_gnd")
@@ -842,6 +890,8 @@ def child(scenario, src, extra):
             out.update(repwm(app, fh))
         if scenario == "watch":
             out.update(watch_empty(app, fh, plug_head))
+        if scenario == "laser":
+            out.update(laser_test(app, fh, state))
         if scenario == "udp_dead":
             out.update(udp_dead(app))
         if scenario == "link":
@@ -972,6 +1022,36 @@ def main():
           and (r.get("hb_thr") or {}).get("target") == [32768] + [None] * 7
           and (r.get("hb_thr") or {}).get("readback", [None])[0] == (r.get("thr_rb") or {}).get("0"),
           (r.get("thr_rb"), r.get("hb_thr"), r.get("exc")))
+    r = spawn(me, "laser")
+    L = r.get("laser") or {}
+    check("laser test head: laser current, Blue/White held high, nothing on Orange -> 'laser', not a fault or old head",
+          r["ok"] and L.get("boot_heads") == ["laser"] + ["empty"] * 7, r.get("exc") or L.get("boot_heads"))
+    check("laser test head: its laser is lit at full (the default duty), ring lists it as laser only",
+          L.get("laser8") == 65535 and L.get("ring_laser_only") == [1], (L.get("laser8"), L.get("ring_laser_only")))
+    check("laser test head: heartbeat carries its kind and the survey's mA",
+          (L.get("hb_chan0") or [None])[0] == "head_laser" and "mA" in str((L.get("hb_chan0") or [None, ""])[1]),
+          L.get("hb_chan0"))
+    check("laser test head: tower stays quiet, no re-survey while nothing changes",
+          L.get("tower_quiet") == "inactive" and L.get("doubt_quiet") is False,
+          (L.get("tower_quiet"), L.get("doubt_quiet")))
+    check("laser test head: drive - goes through (live, PWM duty lowered)",
+          (L.get("drive") or {}).get("ok") is True and 0 < (L.get("laser8_after") or 0) < 65535,
+          (L.get("drive"), L.get("laser8_after")))
+    check("laser test head: threshold refused, 'no PT side'",
+          (L.get("thr") or {}).get("ok") is False and (L.get("thr") or {}).get("why") == L.get("why_text"),
+          L.get("thr"))
+    check("laser test head: tune_get measures it (an active head)",
+          (L.get("get") or {}).get("ok") is True and (L.get("get") or {}).get("busy") is False, L.get("get"))
+    check("laser test head: an edge on Blue/White is a plug change (re-survey), not a stroke; tower quiet",
+          L.get("doubt_edge") is True and L.get("tower_edge") == "inactive",
+          (L.get("doubt_edge"), L.get("tower_edge")))
+    check("laser test head: PT side fitted -> the re-survey finds a new head, laser lit at the live drive (kept until reboot)",
+          L.get("heads_fitted") == ["new"] + ["empty"] * 7
+          and L.get("laser8_fitted") == L.get("laser8_after") and L.get("laser8_fitted"),
+          (L.get("heads_fitted"), L.get("laser8_fitted")))
+    check("laser test head: no stroke and no MIDI note the whole time",
+          L.get("strokes") == 0 and L.get("notes") == [] and L.get("ring_strokes0") == 0,
+          (L.get("strokes"), L.get("notes"), L.get("ring_strokes0")))
     r = spawn(me, "late")
     check("late head: a later survey finds ch1 and re-lights the ring",
           r["ok"] and r.get("laser8_boot") == 0 and r.get("heads_late") == ["new"] + ["empty"] * 7

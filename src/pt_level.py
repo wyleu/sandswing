@@ -30,7 +30,8 @@ PT_N = 16                   # conversions per reading (min, max and mean kept)
 ADC_FULL = 65535            # AnalogIn.value full scale
 PT_DP = 3                   # volts to this many decimals
 ADC_GPS = (26, 27, 28, 29)
-PT_ACTIVE_KINDS = ("head_new", "head_old")   # = tune.ACTIVE_KINDS: a head is there
+PT_ACTIVE_KINDS = ("head_new", "head_old")   # tune.ACTIVE_KINDS less the laser test
+                                             # head (no PT side: nothing on Orange/White)
 # Which way the PT moves with light (settings "heads": {"pt_light": ...}).
 # "lowers" (default, measured on head 5: reflector 0.16 V, blocked ~2 V): the
 # PT has a 10 k collector load, so more light pulls it DOWN; the LM393 output

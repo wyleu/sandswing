@@ -64,7 +64,9 @@ SERIAL_CID = "usb"
 SERIAL_FRAME_MS = 500           # one frame this often to the USB host
 SERIAL_FRAME_BUSY_MS = 1000     # ... while the tower is not quiet
 
-ACTIVE_KINDS = ("head_new", "head_old")     # = tune.ACTIVE_KINDS, the page's ACTIVE
+ACTIVE_KINDS = ("head_new", "head_old", "head_laser")   # = tune.ACTIVE_KINDS, the page's ACTIVE
+LASER_TEST_KINDS = ("head_laser",)          # = tune.LASER_TEST_KINDS: drive and mA only
+WHY_LASER_TEST = "laser test head: no PT side"   # = tune.WHY_LASER_TEST
 _KEYS = ("cmd", "ch", "scope", "thr", "drive", "info", "thr_mid",
          "sweep", "use", "save", "label", "forget", "saved", "pwm_hz", "chatter", "gap_ms")
 CHATTER_OPS = ("start", "stop", "report")      # = tune.CHATTER_OPS
@@ -403,6 +405,8 @@ class Aligner:
             return
         if kind == "info":
             self._info(cid)
+        elif kind in ("sweep", "use", "save", "chatter") and self.kind_of(ch) in LASER_TEST_KINDS:
+            self._ack(cid, kind, ch, False, WHY_LASER_TEST)   # these need the PT side
         elif kind in ("sweep", "use", "save", "forget", "saved"):
             self._lineup(cid, kind, ch, val, now)
         elif kind == "scope":

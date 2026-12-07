@@ -28,8 +28,40 @@ line is always finished before a newer one starts.
 
 ## Active head
 
-Survey kind `head_new` or `head_old` (`tune.ACTIVE_KINDS`).  `head_old` has
-no threshold wire: threshold nudges are refused.
+Survey kind `head_new`, `head_old` or `head_laser` (`tune.ACTIVE_KINDS`).
+`head_old` has no threshold wire: threshold nudges are refused.
+
+### Laser test head (`head_laser`)
+
+A production test point: a head with only its laser side built (no LM393,
+no PT, no yellow LED needed), so the laser can be checked before the PT is
+soldered.  Survey signature (`socket_classify.py`): laser current (at least
+`LASER_PRESENT_FRAC` x `LASER_EXPECTED_MA`, 0.4 x 5.0 = 2 mA, and at most
+`LASER_FAULT_MA`, 60 mA, above which it is a short: fault), Blue/White
+high with either internal pull (held only by the board's 4.7 k pull-up),
+Orange unloaded (`l50` >= `UNLOADED_MIN`), no switching as Orange is swept.
+
+* The laser runs at its saved drive (NVM) or full, at the laser PWM speed;
+  the page's drive - / + work as on any head; `ma` / `ma_on` as usual.
+* Never a stroke or a MIDI note (`ring.LASER_ONLY`: lit, not in
+  `Ring.heads`); not a stuck head.  An edge on its Blue/White is a plug
+  change (`concentrator.PLUG_CHANGE_NAMES`): the head changed, re-survey.
+* Refused with `laser test head: no PT side` (CC why 24): threshold, Mid,
+  sweep, "Use this", "Save", chatter.  No PT reading even on the GP27
+  channel.  Panel LED: green, slow blink.  The heartbeat's `chan` carries
+  the survey's why with its mA.
+* From laser test to a full head: fit the PT side, plug it back in.  The
+  LM393 then drives Blue/White; its first edge re-surveys and the Orange
+  sweep makes it `head_new`.  A full head whose comparator never switches
+  across the threshold range, or whose Blue/White conductor is open, looks
+  the same as laser-only and shows as a laser test: a reason to look.
+* Removing `head_old` later: drop it from `socket_classify` (the
+  "sense driven, Orange not used" branch: such a socket would be a fault),
+  `ring.HEADS`, `channel_gate.DRIVE_OK`, `tune.ACTIVE_KINDS` /
+  `NO_THRESHOLD_KINDS`, `align_scope.ACTIVE_KINDS`, `pt_level.PT_ACTIVE_KINDS`,
+  `panel.LED_KIND`, `concentrator.HEAD_NAME`, `sand_status`'s head list, the
+  "old head has no threshold" refusal (CC why 4), Sandbells' `align.js`
+  `ACTIVE` / `NO_THRESHOLD`, and the tests that use it.
 
 ## Client -> Pico (text frames on /ws)
 
@@ -157,7 +189,7 @@ bells' NoteOns are on `midi.usb.channel`, 1).
 | 102 `CC_HEAD` | 7 | head (channel) 1-16; **starts** a report |
 | 103 `CC_FLAGS` | 7 | 1 comparator high now, 2 a low sample since the last report, 4 mA is an older reading, 8 tower quiet, 16 scope running on this head, 32 not quiet only because of stuck heads (stuck.py: thr / drive allowed), 64 comparator low = light on the PT (settings heads.pt_light "lowers", the default) |
 | 104 `CC_ACK_WHAT` | 7 | ack reports only: 1 thr, 2 drive, 3 scope, 4 bad, 5 thr_mid, 6 sweep, 7 sweep_end, 8 use, 9 save, 10 forget, 11 saved, 12 pwm, 13 chatter |
-| 105 `CC_ACK_WHY` | 7 | ack reports only: 0 ok; 1 not an active head, 2 tower not quiet, 3 survey running, 4 old head has no threshold, 5 too fast, 6 at limit, 7 laser is off, 8 laser current over max_ma, 9 busy, 10 timeout, 11 head gone, 12 low memory, 13 bad command, 14 no light on the PT, 15 stopped, 16 no PT wire, 17 sweep running, 18 not saved, 19 bad label, 20 near threshold, 21 pwm out of range, 22 pwm not changed, 23 no chatter test, 127 other |
+| 105 `CC_ACK_WHY` | 7 | ack reports only: 0 ok; 1 not an active head, 2 tower not quiet, 3 survey running, 4 old head has no threshold, 5 too fast, 6 at limit, 7 laser is off, 8 laser current over max_ma, 9 busy, 10 timeout, 11 head gone, 12 low memory, 13 bad command, 14 no light on the PT, 15 stopped, 16 no PT wire, 17 sweep running, 18 not saved, 19 bad label, 20 near threshold, 21 pwm out of range, 22 pwm not changed, 23 no chatter test, 24 laser test head: no PT side, 127 other |
 | 107 `CC_SWEEP` | 7 | sweep point reports only: the point's index (0 = max drive) |
 | 108 `CC_SLOT` | 7 | saved-values reports only: 1 saved, 0 empty (CC_HEAD is the channel) |
 | 109-116 `CC_LABEL` | 7 each | saved-values reports only: the head's label, one ASCII character per CC, 0 = none |

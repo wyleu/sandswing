@@ -355,7 +355,12 @@ def test_pt_brief_only_for_an_active_wired_head():
     got = pt_level.brief(pt, lambda c: "head_new")
     assert got == [1, pt_level.counts_to_v(31000), 0.0], got
     assert pt_level.brief(pt, lambda c: "empty") is None
-    assert pt_level.PT_ACTIVE_KINDS == tune.ACTIVE_KINDS == A.ACTIVE_KINDS
+    assert pt_level.brief(pt, lambda c: "head_laser") is None   # no PT side
+    assert tune.ACTIVE_KINDS == A.ACTIVE_KINDS
+    assert pt_level.PT_ACTIVE_KINDS == tuple(
+        k for k in tune.ACTIVE_KINDS if k not in tune.LASER_TEST_KINDS)
+    assert tune.LASER_TEST_KINDS == A.LASER_TEST_KINDS
+    assert tune.WHY_LASER_TEST == A.WHY_LASER_TEST
     assert "pt" in serial_status.SERIAL_BODY_EXTRA
 
 

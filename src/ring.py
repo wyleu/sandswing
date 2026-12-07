@@ -31,6 +31,9 @@ VEL_ON = 100
 VEL_OFF = 0
 FULL = 65535
 HEADS = ("head_new", "head_old")
+# Laser on, but never a stroke or a note: a head with only its laser side
+# built (socket_classify.HEAD_LASER), run so its laser can be tested.
+LASER_ONLY = ("head_laser",)
 # A re-trip on one head sooner than this is a double (bounce), not a stroke
 # (54-125 ms doubles seen on the bench; a hand-swung beam gives >= 320 ms,
 # a ringing bell >~1.5 s).  Integer ms: CircuitPython floats are 32-bit.
@@ -87,6 +90,7 @@ class Ring:
         self.outputs = list(outputs) if outputs else []
         self.n = min(len(inputs), len(lasers), len(notes))
         self.heads = {}                  # ch -> "head_new" / "head_old"
+        self.laser_only = {}             # ch -> "head_laser": laser on, no strokes
         self.rest_held = {}
         self.prev_held = {}
         self.sounding = [False] * self.n
@@ -106,14 +110,19 @@ class Ring:
         duty = duty or {}
         self.heads = dict((c, k) for c, k in kinds.items()
                           if k in HEADS and c < self.n)
+        self.laser_only = dict((c, k) for c, k in kinds.items()
+                               if k in LASER_ONLY and c < self.n)
         for ch in range(self.n):
-            self.lasers[ch].duty_cycle = int(duty.get(ch, FULL)) if ch in self.heads else 0
+            lit = ch in self.heads or ch in self.laser_only
+            self.lasers[ch].duty_cycle = int(duty.get(ch, FULL)) if lit else 0
         for ch in self.heads:
             held = not self.inputs[ch].value
             self.rest_held[ch] = held
             self.prev_held[ch] = held
         self.running = True
         print("%.3f RINGING" % time.monotonic(), [(c + 1, k, self.notes[c]) for c, k in sorted(self.heads.items())])
+        if self.laser_only:
+            print("%.3f LASER TEST (no strokes)" % time.monotonic(), sorted(c + 1 for c in self.laser_only))
 
     def _send(self, ch, on, t_ms=None):
         """Note on/off.  An on is a stroke: its stamp SysEx goes right after
@@ -197,6 +206,8 @@ class Ring:
         st = {"running": self.running,
               "heads": dict((c + 1, k) for c, k in self.heads.items()),
               "strokes": list(self.strokes), "sounding": sorted(self.tripped())}
+        if self.laser_only:
+            st["laser_only"] = sorted(c + 1 for c in self.laser_only)
         if self.outputs:
             st["midi"] = dict((out.name, out.status()) for out in self.outputs)
         elif self.stamp is not None:

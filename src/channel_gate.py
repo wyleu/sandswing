@@ -1,5 +1,7 @@
 # channel_gate.py -- never drive a channel whose socket is not known. Leaf.
-DRIVE_OK = ("loopback", "head_new", "head_old")
+DRIVE_OK = ("loopback", "head_new", "head_old", "head_laser")
+# "head_laser" (laser side only, a production test point): its laser runs;
+# it has no Orange target (threshold_refresh.SEED_KINDS), so no threshold drive.
 # "trigger" is NOT here on purpose: its laser output must stay at duty 0
 # (Green driven low), which is what pulls Blue/White low when pressed.
 

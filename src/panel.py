@@ -25,6 +25,7 @@ LED_KIND = {
     "trigger":   ((24, 0, 48), 0),   # bluish violet, steady: trigger plug (test switch)
     "head_new":  ((0, 32, 0), 0),
     "head_old":  ((16, 32, 0), 0),
+    "head_laser": ((0, 32, 0), 1),   # green, slow blink: laser test (laser side only, no strokes)
     "empty":     ((24, 12, 0), 0),
     "no_board":  ((0, 0, 0), 0),
     "fault":     ((48, 0, 0), 2),

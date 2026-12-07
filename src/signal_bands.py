@@ -4,6 +4,13 @@ SENSE_OHMS = 15.0
 VREF = 3.3
 COUNTS_PER_MA = 65535.0 * SENSE_OHMS * 1e-3 / VREF   # ~297.9 counts/mA
 FLOOR_COUNTS = 900        # README: empty port / resting head read 500-900
+# Survey laser step (DC, full drive): the module's expected current, and the
+# fraction of it that counts as "a laser is there".  The modules are not yet
+# metered (~5 mA stated, ~25 mA estimated): with 5.0, 2 mA or more is a laser.
+LASER_EXPECTED_MA = 5.0
+LASER_PRESENT_FRAC = 0.4
+# A survey laser step above this is a short, not a laser (= tune.LASER_MAX_MA)
+LASER_FAULT_MA = 60.0
 
 # Loopback plug, path B (Orange -> Green/White), model H, Ron ~0.5-1 k:
 #   loaded : GP28 ~0.835*duty, GP26/GP28 ~0.98-0.99; no plug: GP28 ~1.0*duty

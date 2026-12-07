@@ -123,10 +123,12 @@ else:
 from sense_keys import SenseKeys, settings as sense_settings, late_drain_ms
 import heap_watch                 # VM heap size: it grows into the RAM lwIP needs
 
+# head names (HEAD_NAME values) whose sense edges are a plug change, not a stroke
+PLUG_CHANGE_NAMES = ("lb", "empty", "fault", "laser")
 RING_WINDOW_S = 0.4
 SETTLE_S = 0.3
 # survey kind -> the head names this file and sand_status already use
-HEAD_NAME = {"head_new": "new", "head_old": "old", "loopback": "lb",
+HEAD_NAME = {"head_new": "new", "head_old": "old", "head_laser": "laser", "loopback": "lb",
              "trigger": "trigger",
              "empty": "empty", "no_board": "empty", "fault": "fault",
              "unknown": "unknown"}
@@ -166,7 +168,8 @@ DRAIN_ROUNDS = 2
 
 # Survey "why" (docs/survey-why.md).  Code constants.
 WHY_HB_CHARS = 80            # heartbeat: first why line, cut to this length
-WHY_HB_KINDS = ("fault", "trigger", "unknown")   # ...and only for these kinds
+WHY_HB_KINDS = ("fault", "trigger", "unknown", "head_laser")   # ...and only for these
+                             # kinds (a laser test's why carries its survey mA)
 WHY_LINES_MAX = 3            # /status + events: at most this many why lines
 
 # empty-socket check (_watch_empty): tower inactive + survey idle only
@@ -787,8 +790,11 @@ class Concentrator:
         released = (not held) and prev
         self._prev_held[i] = held
 
-        # plug-change → ask SurveyState (only on a real edge, only for non-head channels)
-        if (became or released) and self.head[i] in ("lb", "empty", "fault"):
+        # plug-change → ask SurveyState (only on a real edge, only for non-head
+        # channels).  A laser test head (laser side only) has nothing driving
+        # Blue/White, so an edge there means the head changed (its PT side is
+        # now fitted): re-survey; it is never a stroke or a stuck head.
+        if (became or released) and self.head[i] in PLUG_CHANGE_NAMES:
             self.survey_state.trigger("plug", channel=i)
             print("%.3f ch %d plug change" % (time.monotonic(), i + 1))
             self.tower.report(i, IDLE, False)
