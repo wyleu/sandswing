@@ -57,6 +57,19 @@ LASER_FINE_BELOW = FULL * LASER_FINE_BELOW_PCT // PCT   # 13107: below, a nudge 
 LASER_FINE_PER_PCT = 2         # fine step = half a percent
 LASER_FINE_STEP = FULL // (PCT * LASER_FINE_PER_PCT)    # 327
 LASER_MAX_MA = 60.0
+# The page's big drive steps ("-10 %" / "+10 %", align "drive10"): to the
+# next whole LASER_BIG_STEP_PCT of full drive in that direction (10, 20 ..
+# 100 %), never past the min_duty / max_duty limits.  A drive within
+# LASER_BIG_SNAP of a mark counts as on it (so 90.0 % goes to 80 %, not
+# to 90 %).
+LASER_BIG_STEP_PCT = 10
+LASER_BIG_MARKS = PCT // LASER_BIG_STEP_PCT          # 10 marks above 0
+LASER_BIG_SNAP = LASER_FINE_STEP                     # half a percent
+# A laser switched back on (Tuner.laser_on): its head is not a bell for
+# this long, then the Ring learns its rest level again (ring.Ring.settle).
+# The same 0.3 s the concentrator waits after a survey (SETTLE_S) before
+# the ring starts.  Not measured on a head.
+LASER_ON_SETTLE_MS = 300
 
 ACTIVE_KINDS = ("head_new", "head_old", "head_laser")
 NO_THRESHOLD_KINDS = ("head_old", "head_laser")
@@ -183,6 +196,28 @@ def drive_step(cur, sign, s):
     if (cur < s["fine_below"]) if sign > 0 else (cur <= s["fine_below"]):
         return cur + sign * s["fine_step"]
     return cur + sign * s["step"]
+
+
+def big_mark(k):
+    """Drive duty of the k-th LASER_BIG_STEP_PCT mark (0 .. LASER_BIG_MARKS)."""
+    return FULL * k // LASER_BIG_MARKS
+
+
+def drive_big_step(cur, sign):
+    """The next drive for a big (10 %) press: the next mark strictly beyond
+    cur in that direction, a mark within LASER_BIG_SNAP of cur counting as
+    cur; past the last mark: FULL up, 0 down (the caller clamps)."""
+    if sign > 0:
+        for k in range(LASER_BIG_MARKS + 1):
+            m = big_mark(k)
+            if m > cur + LASER_BIG_SNAP:
+                return m
+        return FULL
+    for k in range(LASER_BIG_MARKS, -1, -1):
+        m = big_mark(k)
+        if m < cur - LASER_BIG_SNAP:
+            return m
+    return 0
 
 
 def tune_settings(cfg):
@@ -384,6 +419,108 @@ class Tuner:
             cw.stop(now)
         return None
 
+    # ---- lasers off / on (the sandheads page; ring.Ring.dark) ---------------
+    def _ring(self):
+        return getattr(self.host, "ring", None)
+
+    def lasers_off_list(self):
+        """1-based channels whose laser the user switched off."""
+        rg = self._ring()
+        return rg.lasers_off() if rg is not None else []
+
+    def laser_off(self, ch, now=None):
+        """Switch ch's laser off, RAM only, until laser_on.  Never refused
+        (but a bad channel): taking light away cannot hurt, and the tower
+        state does not matter.  The drive it had is kept (overrides) for
+        laser_on.  -> ack dict (cmd "laser_off")."""
+        try:
+            rg = self._ring()
+            if ch is None or not 0 <= ch < self.host.n or rg is None:
+                return self._ack("laser_off", ch, False, "bad channel")
+            rg.laser_off(ch)
+            self._bursts.pop(ch, None)
+            return self._ack("laser_off", ch, True, None)
+        except Exception as e:
+            self.errors += 1
+            self.last_error = repr(e)[:ERR_CHARS]
+            return self._ack("laser_off", ch, False, "error")
+
+    def _on_why(self, now):
+        """Why a laser may not come back on now, or None.  As a drive
+        change: not while strokes are in progress (unless the tower is
+        awake only because of stuck heads)."""
+        h = self.host
+        if h.tower.tower != "inactive" and not self.stuck.allows(now):
+            return "tower not quiet (%s): strokes in progress" % h.tower.tower
+        return None
+
+    def _relight(self, ch, now):
+        lim = self.settings["laser"]
+        duty = clamp_duty(self.overrides.get(ch, FULL), lim["min_duty"], lim["max_duty"])
+        if self._ring().laser_on(ch, duty, LASER_ON_SETTLE_MS):
+            self._bursts.pop(ch, None)
+            self.last_adj[ch] = now
+
+    def laser_on(self, ch, now=None):
+        """Switch ch's laser back on at the drive it had (overrides: a live
+        nudge or the NVM line-up; else FULL).  During a survey it is lit
+        when the ring starts.  A channel that is not a head stays dark (the
+        gate's rule).  -> ack dict (cmd "laser_on")."""
+        try:
+            if now is None:
+                now = self.clock()
+            rg = self._ring()
+            if ch is None or not 0 <= ch < self.host.n or rg is None:
+                return self._ack("laser_on", ch, False, "bad channel")
+            if ch in rg.dark:
+                why = self._on_why(now)
+                if why is not None:
+                    return self._ack("laser_on", ch, False, why)
+                self._relight(ch, now)
+            return self._ack("laser_on", ch, True, None)
+        except Exception as e:
+            self.errors += 1
+            self.last_error = repr(e)[:ERR_CHARS]
+            return self._ack("laser_on", ch, False, "error")
+
+    def lasers_off(self, now=None):
+        """Every channel's laser off (empty sockets too, so the empty-socket
+        check does not pulse them).  -> ack dict (cmd "lasers_off", no ch)."""
+        try:
+            rg = self._ring()
+            if rg is None:
+                return self._ack("lasers_off", None, False, "bad channel")
+            for ch in range(self.host.n):
+                rg.laser_off(ch)
+                self._bursts.pop(ch, None)
+            return self._ack("lasers_off", None, True, None)
+        except Exception as e:
+            self.errors += 1
+            self.last_error = repr(e)[:ERR_CHARS]
+            return self._ack("lasers_off", None, False, "error")
+
+    def lasers_on(self, now=None):
+        """Every laser switched off back on, each at the drive it had.
+        Refused as a whole while strokes are in progress.  -> ack dict
+        (cmd "lasers_on", no ch)."""
+        try:
+            if now is None:
+                now = self.clock()
+            rg = self._ring()
+            if rg is None:
+                return self._ack("lasers_on", None, False, "bad channel")
+            if rg.dark:
+                why = self._on_why(now)
+                if why is not None:
+                    return self._ack("lasers_on", None, False, why)
+                for ch in sorted(rg.dark):
+                    self._relight(ch, now)
+            return self._ack("lasers_on", None, True, None)
+        except Exception as e:
+            self.errors += 1
+            self.last_error = repr(e)[:ERR_CHARS]
+            return self._ack("lasers_on", None, False, "error")
+
     def drive_map(self):
         """{ch: duty} for Ring.start, so a re-survey keeps a live drive."""
         return dict(self.overrides)
@@ -473,8 +610,9 @@ class Tuner:
             cur = self.overrides.get(ch, 0)
         if cur <= 0:
             return self._ack("drive", ch, False, "laser is off")
-        if field == "drive_step":
-            new = clamp_duty(drive_step(cur, value, s), s["min_duty"], s["max_duty"])
+        if field in ("drive_step", "drive_big"):
+            nxt = drive_step(cur, value, s) if field == "drive_step" else drive_big_step(cur, value)
+            new = clamp_duty(nxt, s["min_duty"], s["max_duty"])
             if new == cur:
                 return self._ack("drive", ch, False, "at limit")
         else:

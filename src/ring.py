@@ -38,6 +38,12 @@ LASER_ONLY = ("head_laser",)
 # (54-125 ms doubles seen on the bench; a hand-swung beam gives >= 320 ms,
 # a ringing bell >~1.5 s).  Integer ms: CircuitPython floats are 32-bit.
 MIN_STROKE_GAP_MS = 250
+# Lasers the user switched off (the sandheads page: one head, or all):
+# Ring.dark.  RAM only; kept across stop() / start() (a re-survey, the ring
+# restarting) until switched on; a reboot (RUN) forgets them.  A dark head
+# gives no strokes and no notes.  A head switched back on is not a bell
+# until its comparator has settled (Ring.settling, tune.LASER_ON_SETTLE_MS);
+# then its rest level is learnt again.
 NS_PER_MS = 1000000
 SEND_ERR_LOG_EVERY = 100   # legacy single-port sends that raised: logged on the 1st and every this many
 
@@ -102,6 +108,8 @@ class Ring:
         # midi_stamp.MidiStamp (or None): its SysEx follows each stroke's NoteOn
         self.stamp = stamp
         self.send_errors = 0             # legacy path (no outputs): sends that raised
+        self.dark = set()                # ch: laser switched off by the user (kept across start)
+        self.settling = {}               # ch -> clock_ms: switched back on, level not a bell yet
 
     def start(self, kinds, duty=None):
         """kinds: {ch: kind} from the survey.  Lasers on for heads only,
@@ -112,8 +120,9 @@ class Ring:
                           if k in HEADS and c < self.n)
         self.laser_only = dict((c, k) for c, k in kinds.items()
                                if k in LASER_ONLY and c < self.n)
+        self.settling = {}               # every rest level is learnt now
         for ch in range(self.n):
-            lit = ch in self.heads or ch in self.laser_only
+            lit = (ch in self.heads or ch in self.laser_only) and ch not in self.dark
             self.lasers[ch].duty_cycle = int(duty.get(ch, FULL)) if lit else 0
         for ch in self.heads:
             held = not self.inputs[ch].value
@@ -123,6 +132,60 @@ class Ring:
         print("%.3f RINGING" % time.monotonic(), [(c + 1, k, self.notes[c]) for c, k in sorted(self.heads.items())])
         if self.laser_only:
             print("%.3f LASER TEST (no strokes)" % time.monotonic(), sorted(c + 1 for c in self.laser_only))
+        if self.dark:
+            print("%.3f LASERS OFF (switched off on the page)" % time.monotonic(),
+                  sorted(c + 1 for c in self.dark))
+
+    def laser_off(self, ch):
+        """The user switched ch's laser off: dark until laser_on (kept across
+        start).  A sounding note ends.  While the ring is stopped (a survey
+        owns the lasers) only marked: start() keeps it dark."""
+        if not 0 <= ch < self.n:
+            return
+        self.dark.add(ch)
+        self.settling.pop(ch, None)
+        if self.sounding[ch]:
+            self.sounding[ch] = False
+            self._send(ch, False)
+        if self.running:
+            self.lasers[ch].duty_cycle = 0
+
+    def laser_on(self, ch, duty, settle_ms):
+        """The user switched ch's laser back on at duty.  A head is not a
+        bell for settle_ms (its comparator settles), then settle() learns
+        its rest level again.  Lights only a head or a laser test head of
+        the running ring; stopped (a survey): start() lights it.
+        -> True if a laser was lit now."""
+        if not 0 <= ch < self.n:
+            return False
+        was = ch in self.dark
+        self.dark.discard(ch)
+        if not was or not self.running:
+            return False
+        if ch not in self.heads and ch not in self.laser_only:
+            return False
+        if ch in self.heads:
+            self.settling[ch] = self.clock_ms() + settle_ms
+        self.lasers[ch].duty_cycle = int(duty)
+        return True
+
+    def settle(self):
+        """Sense loop, after the edges: a relit head whose settle is over
+        learns its rest level now.  Cheap when none is settling."""
+        if not self.settling:
+            return
+        now = self.clock_ms()
+        for ch in list(self.settling):
+            if now - self.settling[ch] >= 0:
+                del self.settling[ch]
+                held = not self.inputs[ch].value
+                self.rest_held[ch] = held
+                self.prev_held[ch] = held
+
+    def quiet_head(self, ch):
+        """True while ch is a head whose level is not a bell: laser switched
+        off, or switched back on and still settling."""
+        return ch in self.heads and (ch in self.dark or ch in self.settling)
 
     def _send(self, ch, on, t_ms=None):
         """Note on/off.  An on is a stroke: its stamp SysEx goes right after
@@ -158,6 +221,8 @@ class Ring:
         extended).  t_ms None = now."""
         if not self.running or ch not in self.heads or held == self.prev_held[ch]:
             return
+        if ch in self.dark or ch in self.settling:
+            return                         # laser off / settling: not a bell
         trip = held != self.rest_held[ch]
         if trip and not self.sounding[ch]:
             now = self.clock_ms() if t_ms is None else t_ms
@@ -173,6 +238,10 @@ class Ring:
             self.sounding[ch] = False
             self._send(ch, False)
         self.prev_held[ch] = held
+
+    def lasers_off(self):
+        """1-based channels whose laser the user switched off."""
+        return sorted(c + 1 for c in self.dark)
 
     def tripped(self):
         return set(ch for ch in self.heads if self.sounding[ch])
@@ -206,6 +275,8 @@ class Ring:
         st = {"running": self.running,
               "heads": dict((c + 1, k) for c, k in self.heads.items()),
               "strokes": list(self.strokes), "sounding": sorted(self.tripped())}
+        if self.dark:
+            st["lasers_off"] = self.lasers_off()
         if self.laser_only:
             st["laser_only"] = sorted(c + 1 for c in self.laser_only)
         if self.outputs:

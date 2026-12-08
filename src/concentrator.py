@@ -733,6 +733,7 @@ class Concentrator:
                     al.edge(i, held)      # one compare; after MIDI and the stroke
         if be is not None and self.ticks.now() >= be:
             self._unblank()
+        self.ring.settle()                # a relit head's rest level, once it has settled
         for i in range(self.n):
             self._channel(i, self._prev_held[i], now)
         if al is not None:
@@ -800,6 +801,12 @@ class Concentrator:
             self.tower.report(i, IDLE, False)
             return IDLE, held
     
+        # a head whose laser the user switched off, or switched back on and
+        # still settling (ring.Ring.dark / settling): its level is not a bell
+        if self.ring.quiet_head(i):
+            self.tower.report(i, IDLE, False)
+            return IDLE, held
+
         # stuck heads (stuck.py): every edge, stamped, so the tune gate can tell
         # a head sitting on its threshold from a ringing bell
         tn = getattr(self, "tune", None)
@@ -989,8 +996,8 @@ class Concentrator:
         self._empty_check = now
         checked = False
         for i, kind in enumerate(self.head):
-            if kind != "empty":
-                continue
+            if kind != "empty" or i in self.ring.dark:
+                continue                         # (switched off on the page: no pulse)
             ma = await self._laser_current_ma(self.bells[i])
             if ma is None:
                 continue                         # mux busy: next time
@@ -1205,6 +1212,8 @@ class Concentrator:
             "late_drains": self.sense.late_drains,  # loop held > inputs.late_drain_ms
             "strokes_undelivered": len(farm_ws.undelivered_strokes()),
             "thr": self.refresher.serial_thr(self.n),
+            # 1-based channels whose laser was switched off on the sandheads page
+            "lasers_off": self.ring.lasers_off(),
         })
         st = getattr(self, "serial_tune", None)
         # the USB data port's command reader (tune.SerialTune.brief): lines

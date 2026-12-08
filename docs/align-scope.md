@@ -72,6 +72,9 @@ Orange unloaded (`l50` >= `UNLOADED_MIN`), no switching as Orange is swept.
 | `{"cmd":"align","ch":N,"scope":false}` | stop |
 | `{"cmd":"align","ch":N,"thr":1}` / `-1` | threshold target one settings step (`threshold.step`) |
 | `{"cmd":"align","ch":N,"drive":1}` / `-1` | laser duty one settings step (`laser.step`) |
+| `{"cmd":"align","ch":N,"drive10":1}` / `-1` | laser duty to the next whole 10 % of full drive (`tune.LASER_BIG_STEP_PCT`; 10, 20 .. 100 %, never below `laser.min_duty`); same refusals as `drive` |
+| `{"cmd":"align","ch":N,"laser":false}` / `true` | head N's laser off / back on (below, "Lasers off / on") |
+| `{"cmd":"align","lasers":false}` / `true` | every laser off / back on (no `ch`, nothing else in the frame) |
 | `{"cmd":"align","ch":N,"thr_mid":true}` | threshold target to the middle of `threshold.min_duty`..`max_duty` (32768 with the defaults; a new head is also seeded at `threshold.default_duty`, 32768) |
 | `{"cmd":"align","ch":N,"sweep":true}` / `false` | start / stop the drive sweep (line-up, below); only the channel with the PT wire |
 | `{"cmd":"align","ch":N,"use":[drive,thr]}` | "Use this": absolute drive and threshold duty (thr `null`: drive only), RAM only, one refusal check |
@@ -86,6 +89,36 @@ Channels are 1-based.  `farm_ws._receive` hands every text frame containing
 `"align"` to `Aligner.on_message(client_id, text)`, which only queues it
 (`MAX_PENDING`); `Concentrator.align_task` does the work.  The page's
 `sand.hello/v1` heartbeat keeps the client live as for any client.
+
+## Lasers off / on (`tune.Tuner.laser_off` .. `lasers_on`, `ring.Ring.dark`)
+
+The sandheads page's "All lasers OFF / ON" and each head's "Laser OFF / ON".
+RAM only, like every nudge: a reboot (RUN) lights every head again.
+
+* **Off** is never refused (but a bad channel), whatever the tower is
+  doing: taking light away cannot hurt.  The laser goes to duty 0 and the
+  channel is in `Ring.dark`.  A dark head gives no strokes, no MIDI and no
+  tower activity (its level is not a bell: `Ring.quiet_head`,
+  `Concentrator._channel`); a note sounding on it ends.  A sweep on it
+  stops first (its end would put the drive back).  "All off" darkens
+  every channel, empty sockets too, so the empty-socket check
+  (`_watch_empty`) pulses none of them.
+* **Kept off** across a re-survey and the ring restarting: `Ring.start`
+  lights no dark channel.  The survey's own short classification probes
+  still pulse the lasers while it runs (they are how it finds the heads).
+* **On** puts back the drive the head had (`Tuner.overrides`: a live nudge
+  or the NVM line-up value; else full).  Refused, as a drive change, while
+  strokes are in progress (unless the tower is awake only because of stuck
+  heads); "all on" is refused as a whole then.  During a survey it is only
+  unmarked: the ring lights it when it starts.  Only heads and laser test
+  heads are lit (never an empty, fault or trigger socket).  A head is not a
+  bell for `tune.LASER_ON_SETTLE_MS` (300 ms, not measured on a head) while
+  its comparator settles, then `Ring.settle` learns its rest level again.
+* Drive - / + / -10 % / +10 %, "Use this" and "Save" on a dark head are
+  refused with `laser is off` (CC why 7).
+* Laser test heads (`head_laser`) are included in all of it.
+* The heartbeat's `lasers_off` (also on the serial line) and
+  `align_info.lasers_off` list the 1-based channels switched off.
 
 ## Pico -> the asking client only
 
@@ -188,7 +221,7 @@ bells' NoteOns are on `midi.usb.channel`, 1).
 |---|---|---|
 | 102 `CC_HEAD` | 7 | head (channel) 1-16; **starts** a report |
 | 103 `CC_FLAGS` | 7 | 1 comparator high now, 2 a low sample since the last report, 4 mA is an older reading, 8 tower quiet, 16 scope running on this head, 32 not quiet only because of stuck heads (stuck.py: thr / drive allowed), 64 comparator low = light on the PT (settings heads.pt_light "lowers", the default) |
-| 104 `CC_ACK_WHAT` | 7 | ack reports only: 1 thr, 2 drive, 3 scope, 4 bad, 5 thr_mid, 6 sweep, 7 sweep_end, 8 use, 9 save, 10 forget, 11 saved, 12 pwm, 13 chatter |
+| 104 `CC_ACK_WHAT` | 7 | ack reports only: 1 thr, 2 drive, 3 scope, 4 bad, 5 thr_mid, 6 sweep, 7 sweep_end, 8 use, 9 save, 10 forget, 11 saved, 12 pwm, 13 chatter, 14 drive10, 15 laser_on, 16 laser_off, 17 lasers_on, 18 lasers_off (17 / 18 with head 0) |
 | 105 `CC_ACK_WHY` | 7 | ack reports only: 0 ok; 1 not an active head, 2 tower not quiet, 3 survey running, 4 old head has no threshold, 5 too fast, 6 at limit, 7 laser is off, 8 laser current over max_ma, 9 busy, 10 timeout, 11 head gone, 12 low memory, 13 bad command, 14 no light on the PT, 15 stopped, 16 no PT wire, 17 sweep running, 18 not saved, 19 bad label, 20 near threshold, 21 pwm out of range, 22 pwm not changed, 23 no chatter test, 24 laser test head: no PT side, 127 other |
 | 107 `CC_SWEEP` | 7 | sweep point reports only: the point's index (0 = max drive) |
 | 108 `CC_SLOT` | 7 | saved-values reports only: 1 saved, 0 empty (CC_HEAD is the channel) |

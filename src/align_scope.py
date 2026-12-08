@@ -68,14 +68,20 @@ ACTIVE_KINDS = ("head_new", "head_old", "head_laser")   # = tune.ACTIVE_KINDS, t
 LASER_TEST_KINDS = ("head_laser",)          # = tune.LASER_TEST_KINDS: drive and mA only
 WHY_LASER_TEST = "laser test head: no PT side"   # = tune.WHY_LASER_TEST
 _KEYS = ("cmd", "ch", "scope", "thr", "drive", "info", "thr_mid",
-         "sweep", "use", "save", "label", "forget", "saved", "pwm_hz", "chatter", "gap_ms")
+         "sweep", "use", "save", "label", "forget", "saved", "pwm_hz", "chatter", "gap_ms",
+         "drive10", "laser", "lasers")
 CHATTER_OPS = ("start", "stop", "report")      # = tune.CHATTER_OPS
 SWEEP_TICK_S = 0.05             # = sweep.SWEEP_TICK_S (sweep.py loads on the first sweep)
 T_SWEEP = "align_sweep"         # a sweep point (the /ws path; USB: heads_cc point)
 T_SLOT = "align_slot"           # one channel's saved line-up values (head_store)
 T_CHATTER = "align_chatter"     # one channel's chatter counts (the /ws path; USB: heads_cc)
 # page key -> (tune.Tuner command, field)
-_TUNE = {"thr": ("tune", "thr_step"), "drive": ("drive", "drive_step")}
+# ("drive10": the big step, to the next whole tune.LASER_BIG_STEP_PCT of full drive)
+_TUNE = {"thr": ("tune", "thr_step"), "drive": ("drive", "drive_step"),
+         "drive10": ("drive", "drive_big")}
+# what an on / off ack says (heads_cc.WHAT)
+LASER_WHAT = {True: "laser_on", False: "laser_off"}
+LASERS_WHAT = {True: "lasers_on", False: "lasers_off"}
 
 
 class SampleRing:
@@ -169,11 +175,19 @@ def parse_command(text, n_channels):
         return "saved", None, True
     if "forget" in d:
         return "forget", None, _slot(d["forget"])
+    if "lasers" in d:
+        if not isinstance(d["lasers"], bool) or len(d) != 2:
+            raise ValueError("bad lasers")
+        return "lasers", None, d["lasers"]
     ch = d.get("ch")
     if isinstance(ch, bool) or not isinstance(ch, int) or not 1 <= ch <= n_channels:
         raise ValueError("bad channel")
     if "scope" in d:
         return "scope", ch - 1, bool(d["scope"])
+    if "laser" in d:
+        if not isinstance(d["laser"], bool):
+            raise ValueError("bad laser")
+        return "laser", ch - 1, d["laser"]
     if d.get("thr_mid") is True:
         return "thr_mid", ch - 1, True
     if "sweep" in d:
@@ -201,7 +215,7 @@ def parse_command(text, n_channels):
         return "use", ch - 1, (u[0], u[1])
     if "save" in d:
         return "save", ch - 1, (_slot(d["save"]), head_store.check_label(d.get("label")))
-    for key in ("thr", "drive"):
+    for key in ("thr", "drive", "drive10"):
         if key in d:
             v = d[key]
             if isinstance(v, bool) or not isinstance(v, (int, float)) or v == 0:
@@ -416,6 +430,10 @@ class Aligner:
             self._ack(cid, "pwm", ch, a.get("ok"), a.get("why"))
         elif kind == "chatter":
             self._chatter(cid, ch, val[0], val[1], now)
+        elif kind == "laser":
+            self._laser(cid, ch, val, now)
+        elif kind == "lasers":
+            self._lasers(cid, val, now)
         else:
             self._nudge(cid, kind, ch, val, now)
 
@@ -454,6 +472,37 @@ class Aligner:
             cmd, field = _TUNE[key]
             a = t.handle(cmd, ch, field, sign, now)
         self._ack(cid, key, ch, a.get("ok"), a.get("why"))
+
+    # ---- lasers off / on (tune.Tuner.laser_off / laser_on; ring.Ring.dark) ---
+    def _end_sweep(self, ch):
+        """A sweep on ch (None: any) stops first: its end puts the drive back."""
+        sw = self.sweep
+        if sw is not None and (ch is None or sw.ch == ch):
+            self.sweep = None
+            sw.stop("stopped")
+
+    def _laser(self, cid, ch, on, now):
+        t = self.host.tune
+        if on:
+            a = t.laser_on(ch, now)
+        else:
+            self._end_sweep(ch)
+            a = t.laser_off(ch, now)
+        if a.get("ok"):
+            self.log("ch %d laser %s (sandheads page)" % (ch + 1, "on" if on else "off"))
+        self._ack(cid, LASER_WHAT[on], ch, a.get("ok"), a.get("why"))
+
+    def _lasers(self, cid, on, now):
+        t = self.host.tune
+        if on:
+            a = t.lasers_on(now)
+        else:
+            self._end_sweep(None)
+            a = t.lasers_off(now)
+        if a.get("ok"):
+            self.log("all lasers %s (sandheads page); off now: %s" % (
+                "on" if on else "off", t.lasers_off_list()))
+        self._ack(cid, LASERS_WHAT[on], None, a.get("ok"), a.get("why"))
 
     # ---- line-up: sweep, use, save / forget in NVM ---------------------------
     def _busy_why(self):
@@ -662,6 +711,7 @@ class Aligner:
                        "drv": [s["laser"]["min_duty"], s["laser"]["max_duty"]]},
             "frame_ms": SERIAL_FRAME_MS if cid == SERIAL_CID else FRAME_MS,
             "keepalive_ms": KEEPALIVE_MS,
+            "lasers_off": h.tune.lasers_off_list(),
             "pt": pt.info() if pt is not None else None}))
 
     def _frame(self, now):
