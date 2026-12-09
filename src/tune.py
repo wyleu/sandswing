@@ -28,7 +28,10 @@ is not quiet or a survey is running, so they never take the mux or
 change a laser in the middle of stroke detection.  Except: when the only
 heads keeping the tower awake are stuck (stuck.py: held or flickering,
 no clear gap for tune.stuck_after_s), threshold and drive go through, or
-a head sitting on its threshold could never be cured (a lockout).  Raising the laser
+a head sitting on its threshold could never be cured (a lockout).  Or when
+a bench lease is held (bench_lease.py, "Ignore tower": RAM only, lapses with
+the sandheads page's keep-alive).  Tuner.adjust_via is the one place that
+decides.  Raising the laser
 duty is refused if the measured current is at or above laser.max_ma.
 """
 import json
@@ -41,6 +44,7 @@ from threshold_refresh import clamp_duty, threshold_settings, _int
 from ring import FULL
 from stuck import StuckWatch
 from pt_level import light_lowers
+from bench_lease import ADJ_QUIET, ADJ_STUCK, ADJ_BENCH   # Tuner.adjust_via's answers
 
 # Laser drive defaults (settings "laser"; the one place they are set).
 # The floor is low (2 %): the sandheads sweep (sweep.py) finds how little
@@ -317,6 +321,7 @@ class Tuner:
         self.last_adj = {}       # ch -> clock_ms of last successful adjust
         self.sweep_ch = None     # a sweep (sweep.py) owns this head's drive
         self.chatter = None      # chatter.Chatter once a chatter test has started
+        self.bench = None        # bench_lease.BenchLease (the scope owns it); None: no lease
         self.pwm_set = 0         # live laser PWM changes this boot
         self.saved_thr = {}      # ch -> threshold saved in NVM (head_store), for the seed
         # stuck heads (fed by the concentrator's sense edges); tick ms like clock
@@ -449,9 +454,8 @@ class Tuner:
         """Why a laser may not come back on now, or None.  As a drive
         change: not while strokes are in progress (unless the tower is
         awake only because of stuck heads)."""
-        h = self.host
-        if h.tower.tower != "inactive" and not self.stuck.allows(now):
-            return "tower not quiet (%s): strokes in progress" % h.tower.tower
+        if not self.may_adjust(now):
+            return self.tower_why()
         return None
 
     def _relight(self, ch, now):
@@ -553,12 +557,35 @@ class Tuner:
         """Is there light on the PT, from the comparator level (held = low)?"""
         return bool(held) == self.light_lowers
 
+    # ---- may a head be changed or measured now?  ONE answer ------------------
+    def adjust_via(self, now=None, stuck_ok=True):
+        """Why the tower side lets a head be changed (threshold, drive, PWM,
+        laser on, line-up) or measured (laser mA on the mux) right now, or
+        None.  Every refusal and every measurement gate asks this, nothing
+        else reads tower.tower for it.  ADJ_QUIET: the tower is inactive.
+        ADJ_STUCK: awake only because of stuck heads (stuck.py).  ADJ_BENCH:
+        a bench lease (bench_lease.py) is held.  stuck_ok False: stuck heads
+        alone do not count (a sweep, Save / Forget and the tune_get
+        measurement were never let through for them).  A survey, a sweep and
+        the like are separate checks."""
+        if self.host.tower.tower == "inactive":
+            return ADJ_QUIET
+        if stuck_ok and self.stuck.allows(self.clock() if now is None else now):
+            return ADJ_STUCK
+        if self.bench is not None and self.bench.held:
+            return ADJ_BENCH
+        return None
+
+    def may_adjust(self, now=None, stuck_ok=True):
+        return self.adjust_via(now, stuck_ok) is not None
+
+    def tower_why(self):
+        return "tower not quiet (%s): strokes in progress" % self.host.tower.tower
+
     def unlocked(self, now=None):
         """True while the tower is not quiet only because of stuck heads
         (thr / drive allowed; the scope's FLAG_STUCK)."""
-        if self.host.tower.tower == "inactive":
-            return False
-        return self.stuck.allows(self.clock() if now is None else now)
+        return self.adjust_via(now) == ADJ_STUCK
 
     def _refuse(self, cmd, ch, now):
         h = self.host
@@ -567,9 +594,10 @@ class Tuner:
         k = self.kind_of(ch)
         if k not in ACTIVE_KINDS and cmd != "pwm":
             return "not an active head (%s)" % k
-        if h.tower.tower != "inactive":
-            if not self.stuck.allows(now):
-                return "tower not quiet (%s): strokes in progress" % h.tower.tower
+        via = self.adjust_via(now)
+        if via is None:
+            return self.tower_why()
+        if via == ADJ_STUCK:
             self.stuck.unlocks += 1
         if h.survey_state.phase != self._idle:
             return "survey running"
@@ -730,7 +758,7 @@ class Tuner:
         if ch is not None:
             if not 0 <= ch < h.n:
                 return self._ack("tune_get", ch, False, "bad channel")
-            if h.tower.tower == "inactive" and h.survey_state.phase == self._idle:
+            if self.may_adjust(stuck_ok=False) and h.survey_state.phase == self._idle:
                 if self.kind_of(ch) in ACTIVE_KINDS:
                     got = self._measure(ch)
                     busy = got is False

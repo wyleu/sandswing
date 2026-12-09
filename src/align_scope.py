@@ -33,6 +33,7 @@ import json
 import binascii
 import heads_cc
 import head_store
+from bench_lease import BenchLease, ADJ_QUIET, ADJ_STUCK
 from array import array
 
 SCHEMA = "sand.panel/v1"        # ingest ignores it; frames go to one client anyway
@@ -69,7 +70,7 @@ LASER_TEST_KINDS = ("head_laser",)          # = tune.LASER_TEST_KINDS: drive and
 WHY_LASER_TEST = "laser test head: no PT side"   # = tune.WHY_LASER_TEST
 _KEYS = ("cmd", "ch", "scope", "thr", "drive", "info", "thr_mid",
          "sweep", "use", "save", "label", "forget", "saved", "pwm_hz", "chatter", "gap_ms",
-         "drive10", "laser", "lasers")
+         "drive10", "laser", "lasers", "bench")
 CHATTER_OPS = ("start", "stop", "report")      # = tune.CHATTER_OPS
 SWEEP_TICK_S = 0.05             # = sweep.SWEEP_TICK_S (sweep.py loads on the first sweep)
 T_SWEEP = "align_sweep"         # a sweep point (the /ws path; USB: heads_cc point)
@@ -179,6 +180,10 @@ def parse_command(text, n_channels):
         if not isinstance(d["lasers"], bool) or len(d) != 2:
             raise ValueError("bad lasers")
         return "lasers", None, d["lasers"]
+    if "bench" in d:
+        if not isinstance(d["bench"], bool) or len(d) != 2:
+            raise ValueError("bad bench")
+        return "bench", None, d["bench"]
     ch = d.get("ch")
     if isinstance(ch, bool) or not isinstance(ch, int) or not 1 <= ch <= n_channels:
         raise ValueError("bad channel")
@@ -268,6 +273,13 @@ class Aligner:
         self.sweep_cid = None
         self.sweep_ch = None
         self.store = getattr(host, "head_store", None)   # head_store.HeadStore (NVM)
+        # "Ignore tower (bench)": RAM only, lapses with the keep-alive; the Tuner's
+        # adjust_via reads it (the one predicate for every tower refusal)
+        self.bench = BenchLease(KEEPALIVE_MS, log)
+        try:
+            host.tune.bench = self.bench
+        except Exception:
+            pass
         self.slots_out = []         # saved-values reports still to send, one a tick
         self.slots_cid = None
         src, dev, boot = ident
@@ -330,6 +342,7 @@ class Aligner:
             if self.dead:
                 return
             now = self.clock()
+            self.bench.expire(now)
             while self.pending:
                 cid, text = self.pending.pop(0)
                 self._command(cid, text, now)
@@ -362,23 +375,35 @@ class Aligner:
         if self.errors >= MAX_ERRORS and not self.dead:
             self.dead = True
             self.ch = None
+            self.bench.drop("scope off for this boot")
             try:
                 self.log("align scope off for this boot: %d errors" % self.errors)
             except Exception:
                 pass
 
-    def _quiet(self):
-        h = self.host
-        return h.tower.tower == "inactive" and h.survey_state.phase == self._idle
-
-    def _stuck(self):
-        """Not quiet only because of stuck heads (tune.Tuner.unlocked): thr /
-        drive go through, so the scope measures and sends full reports."""
+    # ---- may a head be changed or measured now?  tune.Tuner.adjust_via ------
+    def _via(self, stuck_ok=True):
+        """tune.Tuner.adjust_via, unless a survey runs (then None)."""
         h = self.host
         try:
-            return h.survey_state.phase == self._idle and h.tune.unlocked()
+            if h.survey_state.phase != self._idle:
+                return None
+            return h.tune.adjust_via(None, stuck_ok)
         except Exception:
-            return False
+            return None
+
+    def _quiet(self):
+        """The tower really is quiet (not a lease, not stuck heads): the frame
+        rate and FLAG_QUIET."""
+        return self._via() == ADJ_QUIET
+
+    def _stuck(self):
+        """Not quiet only because of stuck heads: thr / drive go through, so
+        the scope measures and sends full reports."""
+        return self._via() == ADJ_STUCK
+
+    def _bench(self):
+        return self.bench.held
 
     def _lit_low(self):
         try:
@@ -387,7 +412,7 @@ class Aligner:
             return True
 
     def _adjustable(self):
-        return self._quiet() or self._stuck()
+        return self._via() is not None
 
     def kind_of(self, ch):
         return self.host.gate.kind[ch]
@@ -408,6 +433,7 @@ class Aligner:
         ch, cid = self.ch, self.cid
         self.ch = None
         self.ring.clear()
+        self.bench.drop("scope stopped: %s" % why)
         if why is not None and cid is not None:
             self._ack(cid, "scope", ch, False, why)
 
@@ -434,6 +460,8 @@ class Aligner:
             self._laser(cid, ch, val, now)
         elif kind == "lasers":
             self._lasers(cid, val, now)
+        elif kind == "bench":
+            self._bench_cmd(cid, val, now)
         else:
             self._nudge(cid, kind, ch, val, now)
 
@@ -453,6 +481,7 @@ class Aligner:
             return
         self.cid = cid              # the newest asker gets the frames
         self.last_req = now
+        self.bench.renew(now)       # the lease rides on the keep-alive
         if self.ch == ch:
             return                  # keep-alive: no ack
         self.ch = ch
@@ -461,6 +490,19 @@ class Aligner:
         self.next_frame = now
         self.last_measure = None
         self._ack(cid, "scope", ch, True, None)
+
+    def _bench_cmd(self, cid, on, now):
+        """{"cmd":"align","bench":true|false}: take or give back the lease.  Only
+        while a scope is running (the lease rides on its keep-alive)."""
+        why = None
+        if on:
+            if self.ch is None:
+                why = "scope not running"
+            else:
+                self.bench.take(now)
+        else:
+            self.bench.drop("page asked")
+        self._ack(cid, "bench", None, why is None, why)
 
     def _nudge(self, cid, key, ch, sign, now):
         t = self.host.tune
@@ -506,7 +548,7 @@ class Aligner:
 
     # ---- line-up: sweep, use, save / forget in NVM ---------------------------
     def _busy_why(self):
-        if not self._quiet():
+        if self._via(stuck_ok=False) is None:
             return "tower not quiet"
         if self.sweep is not None:
             return "sweep running"
@@ -688,12 +730,12 @@ class Aligner:
             thr, drv = self._values(ch)
         if cid == SERIAL_CID and self.cc is not None:
             self.cc.ack(None if ch is None else ch + 1, what, None if ok else (why or "bad"),
-                        thr, drv, self._cc_flags(ch), self._pwm())
+                        thr, drv, self._cc_flags(ch), self._pwm(), self.bench.held)
             return
         self.send_to(cid, self._env(T_ACK, {
             "what": what, "ch": None if ch is None else ch + 1, "ok": bool(ok),
             "why": why, "thr": thr, "drv": drv, "pwm_hz": self._pwm(),
-            "tower": self.host.tower.tower,
+            "tower": self.host.tower.tower, "bench": self.bench.held,
             "stuck": self._stuck(), "lit_low": self._lit_low()}))
 
     def _info(self, cid):
@@ -710,7 +752,7 @@ class Aligner:
             "limits": {"thr": [s["threshold"]["min_duty"], s["threshold"]["max_duty"]],
                        "drv": [s["laser"]["min_duty"], s["laser"]["max_duty"]]},
             "frame_ms": SERIAL_FRAME_MS if cid == SERIAL_CID else FRAME_MS,
-            "keepalive_ms": KEEPALIVE_MS,
+            "keepalive_ms": KEEPALIVE_MS, "bench": self.bench.held,
             "lasers_off": h.tune.lasers_off_list(),
             "pt": pt.info() if pt is not None else None}))
 
@@ -744,7 +786,7 @@ class Aligner:
             f = self._cc_flags(ch) | (0 if fresh else heads_cc.FLAG_BUSY)
             self._broke = False
             self.cc.frame(ch + 1, f, thr, h.refresher.readback.get(ch), drv, t.ma.get(ch),
-                          pt[0] if pt else None, pt[1] if pt else None)
+                          pt[0] if pt else None, pt[1] if pt else None, self.bench.held)
             self.frames += 1
             return
         k, dt, gap = self.ring.window()
@@ -763,6 +805,7 @@ class Aligner:
         b["pt_span"] = pt[1] if pt else None
         b["tower"] = h.tower.tower
         b["stuck"] = self._stuck()
+        b["bench"] = self.bench.held
         b["lit_low"] = self._lit_low()          # held (bit 0) = light: heads.pt_light
         b["busy"] = not fresh
         self._doc["tick_ms"] = now

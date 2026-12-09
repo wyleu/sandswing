@@ -118,7 +118,7 @@ class Sweep:
 
     def _abort_why(self, now):
         h = self.host
-        if h.tower.tower != "inactive":
+        if not h.tune.may_adjust(now, stuck_ok=False):
             return "tower not quiet"
         if h.survey_state.phase != h.tune._idle:
             return "survey running"

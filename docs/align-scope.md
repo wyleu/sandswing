@@ -155,7 +155,7 @@ threshold`, `too fast`, `at limit`, `laser is off`, `laser current over 60 mA`,
 `busy`) or the parser's.  Unsolicited `{"what":"scope","ok":false,"why":
 "timeout"|"head gone"|"low memory"}` says the scope stopped itself.
 
-`type:"align_info"`: `kinds`, `active`, `scope`, `tower`, `step`, `limits`,
+`type:"align_info"`: `kinds`, `active`, `scope`, `tower`, `bench`, `step`, `limits`,
 `frame_ms`, `keepalive_ms`, `pt` (`{"ch":1,"gp":27,…}` or null).
 
 ## PT level (GP27)
@@ -173,8 +173,41 @@ real only on a head with the wire, and `pt_span` shows how noisy it is.
 * Idle: one `if` per sense pass, an `align_task` wake every `IDLE_S`.
 * Per sample nothing is allocated (128-slot `bytearray` + `array('I')`).
   Per frame: one short hex string and the JSON text.
-* The mux is only taken while the tower is quiet and no survey runs, at most
+* The mux is only taken while the tower is quiet (or a bench lease is held) and no survey runs, at most
   every `MEASURE_MS` (one select, then a ~4 ms GP26 burst, as tune_get).
+
+## Bench override: "Ignore tower" (`bench_lease.py`)
+
+Under a rotating reflector (sandtest) the tower always reads live, so every
+adjustment is refused.  `{"cmd":"align","bench":true}` takes a **lease**
+(`false` gives it back); the ack says `"what":"bench"` and `"bench"` is in
+every frame, ack and info body (`CC_BENCH` over USB), so the page shows the
+Pico's truth, not the click.
+
+* ONE predicate decides, `Tuner.adjust_via(now, stuck_ok)`: `"quiet"` (tower
+  inactive), `"stuck"` (awake only because of stuck heads; `stuck_ok=False`
+  for a sweep, Save / Forget and `tune_get`, which never took it), `"bench"`
+  (lease held) or `None`.  The refusals (`_refuse`, `_on_why`, `_get`,
+  `sweep._abort_why`) and the scope's measurement and line-up gates all ask
+  it; the lease is read nowhere else.  A survey is still refused, a sweep
+  still stops when the lease lapses.
+* The lease lifts only the **adjustment and measurement refusals**: threshold,
+  drive, PWM, laser on / all on, "Use this", sweeps and the mA measurement.
+  Stroke detection and MIDI are not touched, and the frame rate stays the
+  tower's (`FRAME_BUSY_MS` / `SERIAL_FRAME_BUSY_MS`).  `Concentrator._watch_empty`
+  is unchanged.
+* The line-up's **Save / Forget** write NVM (a flash erase) and are let through the same way, so under the lease they can also run during strokes: a bench
+  convenience, not for a tower in use.
+* **Bench only.** The mA measurement takes the mux (a ~4 ms GP26 burst, then
+  the hold caps need refreshing) and so now runs *during strokes*.  Do not
+  leave the lease on a tower in use.
+* RAM only: never in settings.json or NVM.  It rides on the scope keep-alive:
+  every scope request renews it (a head switch keeps it), and it lapses by
+  itself after `KEEPALIVE_MS` without one (page left, tab closed, link lost),
+  when the scope stops (`_stop`: head gone, low memory, client gone) and on
+  a reboot.  Taking it and its lapse are logged (`bench: tower ignored`,
+  `bench: tower listened to again (why)`).  Asking for it with no scope
+  running is refused (`scope not running`, CC why 25).
 
 ## Laser current
 
@@ -221,8 +254,9 @@ bells' NoteOns are on `midi.usb.channel`, 1).
 |---|---|---|
 | 102 `CC_HEAD` | 7 | head (channel) 1-16; **starts** a report |
 | 103 `CC_FLAGS` | 7 | 1 comparator high now, 2 a low sample since the last report, 4 mA is an older reading, 8 tower quiet, 16 scope running on this head, 32 not quiet only because of stuck heads (stuck.py: thr / drive allowed), 64 comparator low = light on the PT (settings heads.pt_light "lowers", the default) |
-| 104 `CC_ACK_WHAT` | 7 | ack reports only: 1 thr, 2 drive, 3 scope, 4 bad, 5 thr_mid, 6 sweep, 7 sweep_end, 8 use, 9 save, 10 forget, 11 saved, 12 pwm, 13 chatter, 14 drive10, 15 laser_on, 16 laser_off, 17 lasers_on, 18 lasers_off (17 / 18 with head 0) |
-| 105 `CC_ACK_WHY` | 7 | ack reports only: 0 ok; 1 not an active head, 2 tower not quiet, 3 survey running, 4 old head has no threshold, 5 too fast, 6 at limit, 7 laser is off, 8 laser current over max_ma, 9 busy, 10 timeout, 11 head gone, 12 low memory, 13 bad command, 14 no light on the PT, 15 stopped, 16 no PT wire, 17 sweep running, 18 not saved, 19 bad label, 20 near threshold, 21 pwm out of range, 22 pwm not changed, 23 no chatter test, 24 laser test head: no PT side, 127 other |
+| 118 `CC_BENCH` | 7 | frame and ack reports: 1 the bench lease ("Ignore tower", below) is held, 0 not; absent: firmware without it |
+| 104 `CC_ACK_WHAT` | 7 | ack reports only: 1 thr, 2 drive, 3 scope, 4 bad, 5 thr_mid, 6 sweep, 7 sweep_end, 8 use, 9 save, 10 forget, 11 saved, 12 pwm, 13 chatter, 14 drive10, 15 laser_on, 16 laser_off, 17 lasers_on, 18 lasers_off (17 / 18 with head 0), 19 bench (head 0) |
+| 105 `CC_ACK_WHY` | 7 | ack reports only: 0 ok; 1 not an active head, 2 tower not quiet, 3 survey running, 4 old head has no threshold, 5 too fast, 6 at limit, 7 laser is off, 8 laser current over max_ma, 9 busy, 10 timeout, 11 head gone, 12 low memory, 13 bad command, 14 no light on the PT, 15 stopped, 16 no PT wire, 17 sweep running, 18 not saved, 19 bad label, 20 near threshold, 21 pwm out of range, 22 pwm not changed, 23 no chatter test, 24 laser test head: no PT side, 25 scope not running, 127 other |
 | 107 `CC_SWEEP` | 7 | sweep point reports only: the point's index (0 = max drive) |
 | 108 `CC_SLOT` | 7 | saved-values reports only: 1 saved, 0 empty (CC_HEAD is the channel) |
 | 109-116 `CC_LABEL` | 7 each | saved-values reports only: the head's label, one ASCII character per CC, 0 = none |
@@ -250,13 +284,13 @@ RP2350 ADC is 12-bit, so 14 bits lose nothing.
 
 Frame reports: at most every 500 ms (`SERIAL_FRAME_MS`) while the tower is
 quiet, every 1000 ms (`SERIAL_FRAME_BUSY_MS`) while strokes are in progress.
-Always the whole report (15 messages: head, flags, 6 pairs, seq; 45 USB
+Always the whole report (16 messages: head, flags, bench, 6 pairs, seq; 48 USB
 bytes), so the page can graph threshold, readback, drive and PT level over
 time under a rotating reflector (sandtest).  While strokes are in progress
 the mux is still not taken: the mA pair is the last reading and flag 4
-(`FLAG_BUSY`) says so; the PT level (GP27) and the threshold readback (GP28,
+(`FLAG_BUSY`) says so (with a bench lease, below, the mux is taken and it is a fresh reading); the PT level (GP27) and the threshold readback (GP28,
 read by the refresher) are live.  The comparator trace is still only the two
-flags per report over USB (the page keeps one sample per report).  Ack reports: one per command (not per keep-alive), 11
+flags per report over USB (the page keeps one sample per report).  Ack reports: one per command (not per keep-alive), 12
 messages.  Chatter reports: 15 messages (head, CC_CHATTER, 6 pairs, seq).
 All the new numbers are in MIDI's undefined ranges (14, 20-31, 102-119).
 

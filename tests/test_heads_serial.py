@@ -92,7 +92,7 @@ def decode(data):
         cur["raw"][cc] = v
         if cc == CC.CC_SEQ:
             r = cur["raw"]
-            out = {k: r[k] for k in (CC.CC_HEAD, CC.CC_FLAGS, CC.CC_ACK_WHAT, CC.CC_ACK_WHY, CC.CC_SEQ)
+            out = {k: r[k] for k in (CC.CC_HEAD, CC.CC_FLAGS, CC.CC_BENCH, CC.CC_ACK_WHAT, CC.CC_ACK_WHY, CC.CC_SEQ)
                    if k in r}
             for k in (CC.CC_THR, CC.CC_RB, CC.CC_DRV, CC.CC_MA, CC.CC_PT, CC.CC_PT_SPAN):
                 if k in r:
@@ -427,13 +427,13 @@ def test_cc_while_ringing_the_whole_report_goes_at_the_slow_rate_with_mA_marked_
     assert len(new) == 2, len(new)                    # one per SERIAL_FRAME_BUSY_MS
     assert not measured                               # still no mux while strokes are in progress
     r = decode(new[-1])[0]
-    assert set(r) == {CC.CC_HEAD, CC.CC_FLAGS, CC.CC_THR, CC.CC_RB, CC.CC_DRV, CC.CC_MA,
-                      CC.CC_PT, CC.CC_PT_SPAN, CC.CC_SEQ}, r
+    assert set(r) == {CC.CC_HEAD, CC.CC_FLAGS, CC.CC_BENCH, CC.CC_THR, CC.CC_RB, CC.CC_DRV,
+                      CC.CC_MA, CC.CC_PT, CC.CC_PT_SPAN, CC.CC_SEQ}, r
     assert r[CC.CC_THR] == CC.duty14(40000) and r[CC.CC_DRV] == CC.MAX_14
     assert r[CC.CC_MA] == CC.ma14(ma_before)          # the last reading, not a new one
     assert r[CC.CC_FLAGS] & CC.FLAG_BROKE and not r[CC.CC_FLAGS] & CC.FLAG_CLEAR
     assert r[CC.CC_FLAGS] & CC.FLAG_BUSY and not r[CC.CC_FLAGS] & CC.FLAG_QUIET
-    assert len(new[-1]) == 15 * 3 <= 3 * CC.MAX_MSGS  # 45 USB bytes
+    assert len(new[-1]) == 16 * 3 <= 3 * CC.MAX_MSGS  # 48 USB bytes, the full report
 
 
 @case

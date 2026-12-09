@@ -36,6 +36,8 @@ CC_LABEL = 109                 # .. CC_LABEL + LABEL_MAX - 1: the head's label, 
                                # ASCII character each, 0 = none (109-116, all in
                                # the undefined 102-119 range, below the mode CCs)
 CC_CHATTER = 117               # a chatter-test report (chatter.py): 1 counting, 0 stopped
+CC_BENCH = 118                 # frame and ack reports: 1 the bench lease is held ("Ignore
+                               # tower"), 0 not; absent: firmware without the lease
 # 14-bit controllers (MSB; LSB on +CC_LSB)
 CC_THR = 20                    # threshold target duty, scaled (duty14)
 CC_RB = 21                     # GP28 threshold readback, scaled (duty14)
@@ -73,7 +75,7 @@ FLAG_STUCK = 32                # not quiet only because of stuck heads (stuck.py
 WHAT = {"thr": 1, "drive": 2, "scope": 3, "bad": 4, "thr_mid": 5, "sweep": 6,
         "sweep_end": 7, "use": 8, "save": 9, "forget": 10, "saved": 11, "pwm": 12,
         "chatter": 13, "drive10": 14, "laser_on": 15, "laser_off": 16, "lasers_on": 17,
-        "lasers_off": 18}
+        "lasers_off": 18, "bench": 19}
 # refusal text (tune.Tuner / align_scope) -> code, by prefix; 127: anything else
 WHY = (("bad label", 19), ("not an active head", 1), ("tower not quiet", 2), ("survey running", 3),
        ("old head has no threshold", 4), ("too fast", 5), ("at limit", 6),
@@ -83,9 +85,9 @@ WHY = (("bad label", 19), ("not an active head", 1), ("tower not quiet", 2), ("s
        ("no light", 14), ("stopped", 15), ("no PT wire", 16), ("sweep running", 17),
        ("not saved", 18), ("near threshold", 20), ("pwm out of range", 21),
        ("pwm not changed", 22), ("no chatter test", 23),
-       ("laser test head", 24))
+       ("laser test head", 24), ("scope not running", 25))
 WHY_OTHER = 127
-MAX_MSGS = 16                  # CCs in one report (a full one, and a slot one, is 15)
+MAX_MSGS = 16                  # CCs in one report (a full frame is 16, a slot one 15)
 LABEL_MAX = 8                  # = head_store.LABEL_MAX (test_head_store checks)
 
 
@@ -168,13 +170,15 @@ class CcOut:
         except Exception:
             self.errors += 1
 
-    def frame(self, ch, flags, thr, rb, drv, ma, pt, span):
+    def frame(self, ch, flags, thr, rb, drv, ma, pt, span, bench=False):
         """ch 1-based; thr/rb/drv duties, ma mA, pt/span volts (None: none).
-        Always the whole report (15 CCs), also while strokes are in progress:
-        then ma is the last reading and flags carry FLAG_BUSY."""
+        Always the whole report (16 CCs), also while strokes are in progress:
+        then ma is the last reading and flags carry FLAG_BUSY.  bench: the
+        lease that lifts the tower refusals is held."""
         self.n = 0
         self._cc(CC_HEAD, ch)
         self._cc(CC_FLAGS, flags)
+        self._cc(CC_BENCH, 1 if bench else 0)
         self._cc14(CC_THR, duty14(thr))
         self._cc14(CC_RB, duty14(rb))
         self._cc14(CC_DRV, duty14(drv))
@@ -183,11 +187,12 @@ class CcOut:
         self._cc14(CC_PT_SPAN, mv14(span))
         self._send()
 
-    def ack(self, ch, what, why, thr, drv, flags, pwm_hz=None):
-        """11 CCs: head, flags, what, why, threshold, drive, laser PWM Hz."""
+    def ack(self, ch, what, why, thr, drv, flags, pwm_hz=None, bench=False):
+        """12 CCs: head, flags, bench, what, why, threshold, drive, laser PWM Hz."""
         self.n = 0
         self._cc(CC_HEAD, ch or 0)
         self._cc(CC_FLAGS, flags)
+        self._cc(CC_BENCH, 1 if bench else 0)
         self._cc(CC_ACK_WHAT, WHAT.get(what, WHAT["bad"]))
         self._cc(CC_ACK_WHY, why_code(why))
         self._cc14(CC_THR, duty14(thr))
