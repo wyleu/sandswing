@@ -249,9 +249,14 @@ threshold steps, too coarse to see day / night drift or one nudge; the
 RP2350 ADC is 12-bit, so 14 bits lose nothing.
 
 Frame reports: at most every 500 ms (`SERIAL_FRAME_MS`) while the tower is
-quiet (15 messages: head, flags, 6 pairs, seq); every 1000 ms while strokes
-are in progress, and then only head, flags, PT, spread and seq (7
-messages).  Ack reports: one per command (not per keep-alive), 11
+quiet, every 1000 ms (`SERIAL_FRAME_BUSY_MS`) while strokes are in progress.
+Always the whole report (15 messages: head, flags, 6 pairs, seq; 45 USB
+bytes), so the page can graph threshold, readback, drive and PT level over
+time under a rotating reflector (sandtest).  While strokes are in progress
+the mux is still not taken: the mA pair is the last reading and flag 4
+(`FLAG_BUSY`) says so; the PT level (GP27) and the threshold readback (GP28,
+read by the refresher) are live.  The comparator trace is still only the two
+flags per report over USB (the page keeps one sample per report).  Ack reports: one per command (not per keep-alive), 11
 messages.  Chatter reports: 15 messages (head, CC_CHATTER, 6 pairs, seq).
 All the new numbers are in MIDI's undefined ranges (14, 20-31, 102-119).
 

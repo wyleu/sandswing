@@ -738,11 +738,13 @@ class Aligner:
             if self.cc_alive is not None and not self.cc_alive():
                 self._stop(None)                     # the host closed the data port
                 return
-            quiet = self._adjustable()
+            # the whole report whatever the tower says: threshold, readback, drive
+            # and PT level are all readable without the mux (only mA is not,
+            # and FLAG_BUSY says it is an old one); strokes only slow the rate
             f = self._cc_flags(ch) | (0 if fresh else heads_cc.FLAG_BUSY)
             self._broke = False
             self.cc.frame(ch + 1, f, thr, h.refresher.readback.get(ch), drv, t.ma.get(ch),
-                          pt[0] if pt else None, pt[1] if pt else None, full=quiet)
+                          pt[0] if pt else None, pt[1] if pt else None)
             self.frames += 1
             return
         k, dt, gap = self.ring.window()

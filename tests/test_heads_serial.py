@@ -407,9 +407,14 @@ def test_cc_scope_ack_and_frame_reports_carry_the_readings_and_no_json():
 
 
 @case
-def test_cc_while_ringing_only_the_pt_level_and_flags_at_the_slow_rate():
+def test_cc_while_ringing_the_whole_report_goes_at_the_slow_rate_with_mA_marked_old():
     h, al, st, port, clock = make(cc=True)
+    h.refresher.set_target(h.bells[0], 40000)
     say(st, al, port, clock, ch=1, scope=True)
+    ma_before = h.tune.ma[0]                          # measured by the first (quiet) frame
+    assert ma_before is not None
+    measured = []
+    h.tune._measure = lambda ch: measured.append(ch)
     h.tower.tower = "active"
     h._prev_held[0] = True
     n0 = len(h.midi.writes)
@@ -420,11 +425,15 @@ def test_cc_while_ringing_only_the_pt_level_and_flags_at_the_slow_rate():
         al.tick()
     new = h.midi.writes[n0:]
     assert len(new) == 2, len(new)                    # one per SERIAL_FRAME_BUSY_MS
+    assert not measured                               # still no mux while strokes are in progress
     r = decode(new[-1])[0]
-    assert set(r) == {CC.CC_HEAD, CC.CC_FLAGS, CC.CC_PT, CC.CC_PT_SPAN, CC.CC_SEQ}, r
+    assert set(r) == {CC.CC_HEAD, CC.CC_FLAGS, CC.CC_THR, CC.CC_RB, CC.CC_DRV, CC.CC_MA,
+                      CC.CC_PT, CC.CC_PT_SPAN, CC.CC_SEQ}, r
+    assert r[CC.CC_THR] == CC.duty14(40000) and r[CC.CC_DRV] == CC.MAX_14
+    assert r[CC.CC_MA] == CC.ma14(ma_before)          # the last reading, not a new one
     assert r[CC.CC_FLAGS] & CC.FLAG_BROKE and not r[CC.CC_FLAGS] & CC.FLAG_CLEAR
     assert r[CC.CC_FLAGS] & CC.FLAG_BUSY and not r[CC.CC_FLAGS] & CC.FLAG_QUIET
-    assert len(new[-1]) == 7 * 3                      # 28 USB-MIDI bytes
+    assert len(new[-1]) == 15 * 3 <= 3 * CC.MAX_MSGS  # 45 USB bytes
 
 
 @case

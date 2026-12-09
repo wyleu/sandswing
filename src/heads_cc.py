@@ -13,7 +13,10 @@ value".  14 bits because 7 (1/128 of full scale: 26 mV of PT level, 1.3
 threshold steps) cannot show day / night drift or one nudge; the ADC is
 12-bit, so 14 loses nothing.  Only sent while a host keeps the scope alive
 (align_scope KEEPALIVE_MS), at most every SERIAL_FRAME_MS (500 ms; 1 s
-while ringing, and then only the PT level: 8 messages, 32 USB bytes).
+while strokes are in progress).  Every frame report is a full one (15
+messages, 45 USB bytes), ringing or not: the page's graph wants threshold,
+readback, drive and PT level over time, and the slow ringing rate is the
+bandwidth guard.  While ringing mA is the last measured one, FLAG_BUSY.
 
 The buffer is preallocated: a report allocates one memoryview.
 """
@@ -165,17 +168,17 @@ class CcOut:
         except Exception:
             self.errors += 1
 
-    def frame(self, ch, flags, thr, rb, drv, ma, pt, span, full=True):
+    def frame(self, ch, flags, thr, rb, drv, ma, pt, span):
         """ch 1-based; thr/rb/drv duties, ma mA, pt/span volts (None: none).
-        full False (ringing): head, flags and the PT level only."""
+        Always the whole report (15 CCs), also while strokes are in progress:
+        then ma is the last reading and flags carry FLAG_BUSY."""
         self.n = 0
         self._cc(CC_HEAD, ch)
         self._cc(CC_FLAGS, flags)
-        if full:
-            self._cc14(CC_THR, duty14(thr))
-            self._cc14(CC_RB, duty14(rb))
-            self._cc14(CC_DRV, duty14(drv))
-            self._cc14(CC_MA, ma14(ma))
+        self._cc14(CC_THR, duty14(thr))
+        self._cc14(CC_RB, duty14(rb))
+        self._cc14(CC_DRV, duty14(drv))
+        self._cc14(CC_MA, ma14(ma))
         self._cc14(CC_PT, mv14(pt))
         self._cc14(CC_PT_SPAN, mv14(span))
         self._send()
