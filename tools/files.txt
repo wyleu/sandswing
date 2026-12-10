@@ -12,6 +12,7 @@ midi_stamp.py
 midi_ports.py
 serial_status.py
 tune.py
+bench_lease.py
 stuck.py
 chatter.py
 pt_level.py
