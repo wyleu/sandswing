@@ -92,6 +92,7 @@ from socket_survey import SocketSurvey, survey_all
 from channel_gate import ChannelGate
 from threshold_refresh import refresher_from_cfg, threshold_settings
 from ring import Ring, FULL, MIN_STROKE_GAP_MS
+from midi_marks import MidiMarks
 from midi_ports import open_outputs
 from serial_status import open_serial_status
 from tune import Tuner, open_serial_tune, laser_pwm_hz
@@ -380,7 +381,7 @@ class Concentrator:
         # USB and (optional) 5-pin MIDI: each port has its own notes/channel/SysEx
         outs = open_outputs(cfg, self.ticks.now, neopixel_gp=self.pinmap.get("neopixel_gp"))
         self.ring = Ring(self.inputs, self.lasers, outputs=outs,
-                         clock_ms=self.ticks.now)
+                         clock_ms=self.ticks.now, marks=MidiMarks())
         # the heartbeat as JSON lines on the USB data port (no Wi-Fi needed);
         # None: off, or no data port.  Not counted as a heartbeat (hb_seq).
         # LED echo (serial_status.leds): _paint hands it every frame's key

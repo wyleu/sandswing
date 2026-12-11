@@ -87,7 +87,7 @@ def _note_msg(note, on):
 class Ring:
     def __init__(self, inputs, lasers, midi=None, notes=NOTES, send_fn=None,
                  clock_ms=None, min_gap_ms=MIN_STROKE_GAP_MS, stamp=None,
-                 outputs=None):
+                 outputs=None, marks=None):
         self.inputs = inputs
         self.lasers = lasers
         self.midi = midi
@@ -107,6 +107,10 @@ class Ring:
         self.running = False
         # midi_stamp.MidiStamp (or None): its SysEx follows each stroke's NoteOn
         self.stamp = stamp
+        # midi_marks.MidiMarks (or None): each note is recorded there AFTER every
+        # port has been given it, for the sandheads graph (never delays a note)
+        self.marks = marks
+        self.mark_errors = 0
         self.send_errors = 0             # legacy path (no outputs): sends that raised
         self.dark = set()                # ch: laser switched off by the user (kept across start)
         self.settling = {}               # ch -> clock_ms: switched back on, level not a bell yet
@@ -189,13 +193,16 @@ class Ring:
 
     def _send(self, ch, on, t_ms=None):
         """Note on/off.  An on is a stroke: its stamp SysEx goes right after
-        the NoteOn (t_ms: the stroke's edge stamp; None = now)."""
+        the NoteOn (t_ms: the sense edge's stamp; None = now).  The note is
+        recorded in self.marks only after every port has had it."""
         now = self.clock_ms() if t_ms is None else t_ms
+        went = False                     # did any port take it (marks)
         if self.outputs:
             # midi_ports.open_outputs order: 5-pin first.  MidiOut.send never
             # raises, so one port's failure cannot skip another.
             for out in self.outputs:
-                out.send(ch, on, now)
+                if out.send(ch, on, now):
+                    went = True
             note = self.notes[ch] if ch < len(self.notes) else (
                 self.outputs[0].notes[ch] if ch < len(self.outputs[0].notes) else 0)
         else:
@@ -205,15 +212,28 @@ class Ring:
                     self._send_fn(ch, note, on)
                 elif self.midi is not None:
                     self.midi.send(_note_msg(note, on))
+                went = self._send_fn is not None or self.midi is not None
                 if on and self.stamp is not None:
                     self.stamp.stroke(ch + 1, now)
             except Exception as e:          # never out of the sense loop
                 self.send_errors += 1
                 if self.send_errors % SEND_ERR_LOG_EVERY == 1:
                     print("midi: send failed (%d so far): %r" % (self.send_errors, e))
+        if self.marks is not None:
+            self._mark(ch, on, note, now, went)
         has_out = self.outputs or self.midi or self._send_fn
         print("%.3f ch %d %s %d%s" % (time.monotonic(), ch + 1, "ON" if on else "OFF", note,
                                        "" if has_out else " (no midi)"))
+
+    def _mark(self, ch, on, note, t_edge, went):
+        """Record a note that has been sent: when it was handed to MIDI, and
+        how long after the sense edge (t_edge) that was.  Never raises."""
+        try:
+            t_sent = self.clock_ms()
+            self.marks.record(ch, on, note, VEL_ON if on else VEL_OFF,
+                              t_sent, t_sent - t_edge, went)
+        except Exception:
+            self.mark_errors += 1
 
     def edge(self, ch, held, t_ms=None):
         """One sense edge on channel ch (held = beam state after it), at
@@ -236,7 +256,7 @@ class Ring:
             self._send(ch, True, now)
         elif (not trip) and self.sounding[ch]:
             self.sounding[ch] = False
-            self._send(ch, False)
+            self._send(ch, False, t_ms)
         self.prev_held[ch] = held
 
     def lasers_off(self):

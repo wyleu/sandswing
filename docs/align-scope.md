@@ -145,7 +145,14 @@ frame for a stroke).
 | `rb` | GP28 threshold readback held by the refresher |
 | `thr`, `drv` | threshold target duty, laser duty now |
 | `pt`, `pt_span` | raw PT level on the Orange/White wire, volts (mean, max-min over `PT_N` reads); `null` on every channel but the wired one |
+| `mk` | the MIDI notes this head's Ring sent since the last frame that went (`midi_marks.py`), oldest first, at most `MARKS_PER_FRAME`: `[age_ms, on 1/0, note, velocity, lag_ms, went 1/0]`.  `age_ms`: how long before this frame was made the note had been handed to MIDI (the page places it by when the frame arrived, as it does the `bits`).  `lag_ms`: that moment minus the sense edge's own keypad stamp (the edge-to-MIDI delay).  `went` 0: no MIDI port took it.  Present (maybe `[]`) from firmware with marks; over /ws only (the USB CC report has none) |
 | `busy` | true: `ma` is an older reading (tower not quiet, survey running, mux held).  `pt` is read every frame even then: GP27 alone, no mux, `PT_N` conversions, well under 1 ms |
+
+MIDI marks are recorded by the Ring only after every port has been handed the
+note, so recording can never delay one.  The ring holds `MARKS_N` (32) records
+(about 12 bytes each, preallocated); a frame that was not sent is retried with
+fresh ages, and a record the scope had not sent before it was overwritten is
+counted (`MidiMarks.lost`).
 
 `type:"align_ack"` after each command (not a keep-alive):
 `{"what":"thr"|"drive"|"scope"|"bad","ch":N,"ok":bool,"why":…,"thr":…,"drv":…,"tower":…}`.

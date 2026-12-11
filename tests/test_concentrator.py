@@ -102,6 +102,39 @@ def strokes(app, fh):
             "events": [[e["body"]["ch"], e["session"], e["mode"]] for e in sent]}
 
 
+def marks_wired(app, fh):
+    """The Concentrator's own Ring has a MidiMarks and records the notes its
+    keypad edges make: ON at the edge, OFF at the release, a double ignored."""
+    import concentrator
+    from sntp_pico import TickClock
+    level = {0: True}
+    fh.din_fn[0] = lambda: level[0]
+    t = [1000000]
+    app.ticks = TickClock(lambda: t[0])
+    keypad_clock(t)
+    app.ring.clock_ms = app.ticks.now
+    concentrator.send = lambda obj, keep=True: None
+    app.sntp = SessionSntp()
+    app.head[0] = "new"
+    app.poll_sense()
+    app.ring.start({0: "head_new"})
+
+    def stroke(dt_ms):
+        t[0] += dt_ms
+        level[0] = False
+        app.poll_sense()
+        t[0] += 40
+        level[0] = True
+        app.poll_sense()
+    stroke(0)
+    stroke(85)                                   # a double: no note
+    stroke(AFTER_GAP_MS)
+    mk = app.ring.marks
+    return {"marks": [[mk.ch[i], mk.on[i]] for i in range(min(mk.count, mk.n))],
+            "lag": [int(mk.lag[i]) for i in range(min(mk.count, mk.n))],
+            "kind": type(mk).__name__}
+
+
 def stuck_head(app, fh):
     """ch1 flickers on its threshold (held 3 ms, clear 2 ms) for ever: after
     tune.stuck_after_s the tune gate lets thr / drive through, its DOUBLE lines
@@ -886,6 +919,8 @@ def child(scenario, src, extra):
             out.update(strokes(app, fh))
         if scenario == "stamps":
             out.update(stamps(app, fh))
+        if scenario == "marks_wired":
+            out.update(marks_wired(app, fh))
         if scenario == "midi_first":
             out.update(midi_first(app, fh))
         if scenario == "stuck":
@@ -1080,6 +1115,11 @@ def main():
     check("strokes: other channel independent of ch1's gap", ev[-1:] == [[2, 1, "ringing"]], ev)
     check("strokes: one session for the whole ring (one wake)",
           r.get("wakes") == 1 and all(e[1] == 1 for e in ev), (r.get("wakes"), ev))
+    r = spawn(me, "marks_wired")
+    check("midi marks: the Concentrator's Ring has a MidiMarks and records each note "
+          "(ON, OFF; a double makes none)",
+          r["ok"] and r.get("kind") == "MidiMarks" and r.get("marks") == [[0, 1], [0, 0], [0, 1], [0, 0]],
+          r.get("exc") or (r.get("kind"), r.get("marks")))
     r = spawn(me, "stuck")
     check("stuck head: flickering %s s, the tower is awake and thr is refused" % 5,
           r["ok"] and r.get("tower_mid") != "inactive"

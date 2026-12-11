@@ -33,6 +33,7 @@ import json
 import binascii
 import heads_cc
 import head_store
+from midi_marks import MARKS_PER_FRAME
 from bench_lease import BenchLease, ADJ_QUIET, ADJ_STUCK
 from array import array
 
@@ -269,6 +270,8 @@ class Aligner:
         self.dropped = 0
         self.frames = 0
         self.dead = False
+        self.mk_after = 0           # MIDI marks up to this number are with the page (midi_marks.py)
+        self.marks_sent = 0
         self.sweep = None           # sweep.Sweep while one runs
         self.sweep_cid = None
         self.sweep_ch = None
@@ -487,6 +490,7 @@ class Aligner:
         self.ch = ch
         self.ring.clear()
         self._low = False
+        self.mk_after = self._marks_count()      # a new graph: no replay of older notes
         self.next_frame = now
         self.last_measure = None
         self._ack(cid, "scope", ch, True, None)
@@ -756,6 +760,14 @@ class Aligner:
             "lasers_off": h.tune.lasers_off_list(),
             "pt": pt.info() if pt is not None else None}))
 
+    def _marks(self):
+        """The Ring's midi_marks.MidiMarks, or None."""
+        return getattr(getattr(self.host, "ring", None), "marks", None)
+
+    def _marks_count(self):
+        m = self._marks()
+        return 0 if m is None else m.count
+
     def _frame(self, now):
         h = self.host
         ch = self.ch
@@ -808,12 +820,19 @@ class Aligner:
         b["bench"] = self.bench.held
         b["lit_low"] = self._lit_low()          # held (bit 0) = light: heads.pt_light
         b["busy"] = not fresh
+        marks = self._marks()
+        if marks is not None:                        # the notes the Ring sent for this head
+            mk, upto = marks.since(self.mk_after, ch, now, MARKS_PER_FRAME)
+            b["mk"] = mk
         self._doc["tick_ms"] = now
         got = self.send_to(self.cid, self._doc)
         if got is None:
             self._stop(None)                         # the client has gone
         elif got:
             self.frames += 1
+            if marks is not None:
+                self.mk_after = upto                 # sent: not again (an unsent frame is retried)
+                self.marks_sent += len(mk)
 
     def status(self):
         return {"scope": None if self.ch is None else self.ch + 1,
