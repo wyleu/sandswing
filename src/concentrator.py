@@ -526,10 +526,14 @@ class Concentrator:
 
     def _setup_lasers(self):
         pins = self.mux.pins
-        # laser.pwm_hz (else pins.laser_pwm_hz, else 1 kHz); live: set_laser_hz
+        # laser.pwm_hz (else pins.laser_pwm_hz, else tune.LASER_HZ); a settings
+        # 1000 is the old default and gives tune.LASER_HZ too; live: set_laser_hz
         self.laser_hz = laser_pwm_hz(self.cfg)
         self.lasers = [pins.pwm_out(gp, frequency=self.laser_hz, duty_cycle=0)
                        for gp in self.pinmap["laser_gp"]]
+        emit("laser PWM %s Hz (asked %d), threshold PWM %s Hz" % (
+            self.lasers[0].frequency if self.lasers else "-", self.laser_hz,
+            getattr(self.thr_pwm, "frequency", "-")))
         for b in self.bells:
             b.laser = self.lasers[b.index]
             b.sense_pin = self.inputs[b.index]

@@ -152,7 +152,17 @@ def test_pwm_limits_are_named_and_the_duty_keeps_1000_levels():
         assert tune.pwm_hz_ok(ok)
     for bad in (199, 150001, 0, -1, True, 1000.0, "1000", None):
         assert not tune.pwm_hz_ok(bad)
-    assert tune.laser_pwm_hz(None) == tune.LASER_HZ == 1000
+    assert tune.laser_pwm_hz(None) == tune.LASER_HZ == 50000
+    assert tune.LASER_HZ_SLOW == 1000
+    # a settings value of the old 1 kHz default is not a choice: boot at 50 kHz
+    assert tune.laser_pwm_hz({"pins": {"laser_pwm_hz": 1000}}) == tune.LASER_HZ
+    assert tune.laser_pwm_hz({"laser": {"pwm_hz": 1000}}) == tune.LASER_HZ
+    assert tune.laser_pwm_hz({"laser": {"pwm_hz": 1000},
+                              "pins": {"laser_pwm_hz": 5000}}) == 5000
+    # the duty keeps clk / f levels at the boot speed: 3000 (about 0.03 %)
+    assert tune.RP2350_CLK_HZ // tune.LASER_HZ == 3000
+    # the mA burst span is still 4 ms (TUNE_ADC_PERIODS periods of the old 1 kHz)
+    assert tune.TUNE_ADC_SPAN_NS == tune.TUNE_ADC_PERIODS * tune.NS_PER_S // 1000
     assert tune.laser_pwm_hz({"laser": {"pwm_hz": 20000}}) == 20000
     assert tune.laser_pwm_hz({"pins": {"laser_pwm_hz": 5000}}) == 5000
     assert tune.laser_pwm_hz({"laser": {"pwm_hz": 1}, "pins": {"laser_pwm_hz": 2000}}) == 2000

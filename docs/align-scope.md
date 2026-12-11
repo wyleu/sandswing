@@ -366,7 +366,9 @@ the steady states?  The 100 nF caps on the inputs may already filter it.
 Proven only by counting, on the bench, with sandtest turning a vane through
 the beam (Sandbells sandheads page, "Chatter test").
 
-- **`laser.pwm_hz`** (default: `pins.laser_pwm_hz`, else 1000 = today).
+- **`laser.pwm_hz`** (default: `pins.laser_pwm_hz`, else `tune.LASER_HZ` =
+  50000; a settings value of 1000, the old default, also gives 50000, so
+  settings.json need not be edited. Live `pwm_hz` 1000 still works).
   Live over `{"cmd":"align","ch":N,"pwm_hz":H}`, RAM only, for ALL lasers:
   the lasers sit in pairs on RP2350 PWM slices (GP8/9 .. GP14/15) and a
   slice has one frequency.  CircuitPython 10.0.3 refuses

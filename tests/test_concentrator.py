@@ -1,7 +1,10 @@
 # End to end: construct Concentrator on the fakes, survey (SurveyState), ring.
+import json
 import os
 import sys
-from hw import spawn, child_setup, child_finish, check, finish, run_survey, paint_once
+from hw import spawn, child_setup, child_finish, check, finish, run_survey, paint_once, SETTINGS
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
+import tune   # named laser PWM speeds (LASER_HZ)
 
 ONCE = [8, 9, 10, 11, 12, 13, 14, 15, 16, 18, 19, 20, 21, 26, 28]
 # Sense inputs: keypad.Keys holds them, handed to DigitalInOut only while the
@@ -867,8 +870,9 @@ def child(scenario, src, extra):
             plug_trigger(fh, pressed, to_ground=scenario == "trigger_held_gnd")
         import concentrator
         sent, lines = [], []
-        if scenario == "why":
-            plug_orange_short(fh, 1)
+        if scenario in ("why", "pwm_boot"):
+            if scenario == "why":
+                plug_orange_short(fh, 1)
             concentrator.send = lambda obj, keep=True: sent.append(obj)
             real_emit = concentrator.emit
 
@@ -888,6 +892,11 @@ def child(scenario, src, extra):
             out.update(stuck_head(app, fh))
         if scenario == "repwm":
             out.update(repwm(app, fh))
+        if scenario == "pwm_boot":
+            out["hz0"] = app.laser_hz
+            out["boot_hz"] = [fh.pwm[g].frequency for g in range(8, 16)]
+            out["thr_hz"] = getattr(app.thr_pwm, "frequency", None)
+            out["lines"] = [l for l in lines if l.startswith("laser PWM ")]
         if scenario == "watch":
             out.update(watch_empty(app, fh, plug_head))
         if scenario == "laser":
@@ -1087,8 +1096,9 @@ def main():
           (r.get("thr_after_ch2") or {}).get("why", "").startswith("tower not quiet"),
           r.get("thr_after_ch2"))
     r = spawn(me, "repwm")
-    check("laser PWM: boot 1 kHz on all 8; .frequency not writable (shared slices)",
-          r["ok"] and r.get("hz0") == 1000 and r.get("boot_hz") == [1000] * 8
+    check("laser PWM: boot 50 kHz (tune.LASER_HZ) on all 8; .frequency not writable (shared slices)",
+          r["ok"] and r.get("hz0") == tune.LASER_HZ == 50000
+          and r.get("boot_hz") == [tune.LASER_HZ] * 8
           and r.get("writable") is False, r.get("exc") or (r.get("hz0"), r.get("boot_hz")))
     check("laser PWM: outside the named limits refused",
           not (r.get("low") or {}).get("ok", True) and not (r.get("high") or {}).get("ok", True)
@@ -1104,11 +1114,30 @@ def main():
           r.get("blank_mid") and r.get("blanked") == 3 and r.get("blank_end") is None
           and r.get("prev_held") == [False, True] and r.get("strokes") == [2],
           (r.get("blanked"), r.get("prev_held"), r.get("strokes")))
-    check("laser PWM: too fast / tower not quiet refused; back to 1 kHz",
+    check("laser PWM: too fast / tower not quiet refused; live back to 1 kHz",
           (r.get("too_fast") or {}).get("why") == "too fast"
           and (r.get("busy") or {}).get("why", "").startswith("tower not quiet")
           and (r.get("back") or {}).get("ok") and r.get("hz_back") == 1000,
           (r.get("too_fast"), r.get("busy"), r.get("back"), r.get("hz_back")))
+    # settings.json is never edited by the patch: a settings value of the old
+    # 1 kHz default (pins.laser_pwm_hz or laser.pwm_hz) boots at 50 kHz too; any
+    # other settings value is still used.  Threshold PWM stays 20 kHz.
+    H = tune.LASER_HZ
+    for patch, want in ((None, H),
+                        ({"pins": dict(json.load(open(SETTINGS))["pins"], laser_pwm_hz=1000)}, H),
+                        ({"laser": {"pwm_hz": 1000}}, H),
+                        ({"laser": {"pwm_hz": 20000}}, 20000),
+                        ({"pins": dict(json.load(open(SETTINGS))["pins"], laser_pwm_hz=5000)}, 5000)):
+        r = spawn(me, "pwm_boot", patch=patch)
+        check("laser PWM boot: settings %s -> %d Hz on all 8, threshold PWM 20 kHz"
+              % (None if patch is None else {k: (v.get("laser_pwm_hz", v.get("pwm_hz"))
+                                                if isinstance(v, dict) else v)
+                                             for k, v in patch.items()}, want),
+              r["ok"] and r.get("hz0") == want and r.get("boot_hz") == [want] * 8
+              and r.get("thr_hz") == 20000, r.get("exc") or r)
+    check("laser PWM boot: one console line with the laser and threshold speeds",
+          r["ok"] and r.get("lines") == ["laser PWM 5000 Hz (asked 5000), threshold PWM 20000 Hz"],
+          r.get("lines"))
     r = spawn(me, "midi_first")
     order = [o for o in (r.get("order") or []) if o[0] == "midi" or o[1] == "stroke"]
     check("midi first: each head stroke's NoteOn goes out before its network send",

@@ -496,7 +496,7 @@ def test_burst_is_whole_pwm_periods_and_short():
     p.frequency = 1000
     assert t.burst_ns(p) <= tune.TUNE_BURST_MAX_MS * tune.NS_PER_MS
     del p.frequency                                   # no frequency: LASER_HZ
-    assert t.burst_ns(p) == tune.TUNE_ADC_PERIODS * (tune.NS_PER_S // tune.LASER_HZ)
+    assert t.burst_ns(p) == span_periods(tune.LASER_HZ) * (tune.NS_PER_S // tune.LASER_HZ)
     a, b = tune.TUNE_ADC_N, tune.TUNE_ADC_PERIODS
     while b:
         a, b = b, a % b

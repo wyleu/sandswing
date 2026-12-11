@@ -98,9 +98,17 @@ TUNE_BURST_MAX_MS = 5          # blocking cap (5-pin MIDI, the loop): fewer whol
 TUNE_MA_BURSTS = 4             # mA is the mean of this many bursts at one duty
                                # (a drive change starts afresh): steadier, as each
                                # burst starts at a different PWM phase
-LASER_HZ = 1000                # if the PWM cannot say: pins.laser_pwm_hz's default
+LASER_HZ_SLOW = 1000           # the old boot speed (1 kHz): a settings value of
+                               # this is the old default, not a choice (below)
+LASER_HZ = 50000               # boot laser PWM speed when settings do not choose
+                               # one; and if the PWM cannot say its frequency.
+                               # 50 kHz: with the planned 1 uF on each head's Q2
+                               # base (tau ~0.8 ms) the laser ripple is cut ~250x,
+                               # and the duty keeps clk/f = 3000 levels
 # Laser PWM frequency (settings laser.pwm_hz; else pins.laser_pwm_hz; else
-# LASER_HZ), changeable live (Tuner.set_pwm, RAM only) within these limits.
+# LASER_HZ -- but a settings value of LASER_HZ_SLOW counts as not chosen, so a
+# settings.json still carrying the old 1000 boots at LASER_HZ; live "pwm_hz"
+# 1000 still works), changeable live (Tuner.set_pwm, RAM only) within these limits.
 # The lasers are in pairs on RP2350 PWM slices (GP8/9 .. GP14/15) and a
 # slice has one frequency, so CircuitPython's variable_frequency cannot be
 # used (it refuses a shared slice): a change re-creates every laser PWMOut
@@ -114,9 +122,9 @@ MS_PER_S = 1000
 # one whole period must fit in the burst cap, so the mA stays an average
 LASER_PWM_HZ_MIN = MS_PER_S // TUNE_BURST_MAX_MS                  # 200 Hz
 # a fast PWM: as many whole periods as fill TUNE_ADC_PERIODS periods of
-# LASER_HZ (4 ms), so the GP26 reads (paced by a 1/32768 s clock) still
+# LASER_HZ_SLOW (4 ms), so the GP26 reads (paced by a 1/32768 s clock) still
 # spread over the chop
-TUNE_ADC_SPAN_NS = TUNE_ADC_PERIODS * 1000000000 // LASER_HZ
+TUNE_ADC_SPAN_NS = TUNE_ADC_PERIODS * 1000000000 // LASER_HZ_SLOW   # 4 ms
 MA_DP = 2                      # mA decimals (heads_cc.MA_UNITS is 0.01 mA)
 NS_PER_S = 1000000000
 NS_PER_MS = 1000000
@@ -185,11 +193,12 @@ def pwm_hz_ok(hz):
 
 def laser_pwm_hz(cfg):
     """The boot laser PWM frequency: laser.pwm_hz, else pins.laser_pwm_hz,
-    else LASER_HZ; one outside LASER_PWM_HZ_MIN..MAX is not used."""
+    else LASER_HZ; one outside LASER_PWM_HZ_MIN..MAX is not used, and
+    LASER_HZ_SLOW (the old 1 kHz default) is not used either."""
     for sec, key in (("laser", "pwm_hz"), ("pins", "laser_pwm_hz")):
         d = cfg.get(sec) if cfg is not None and hasattr(cfg, "get") else None
         v = d.get(key) if isinstance(d, dict) else None
-        if pwm_hz_ok(v):
+        if pwm_hz_ok(v) and v != LASER_HZ_SLOW:
             return v
     return LASER_HZ
 
