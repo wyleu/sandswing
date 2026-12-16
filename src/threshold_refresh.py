@@ -142,6 +142,13 @@ class ThresholdRefresher:
         # Never raises out of step(); its errors are counted here.
         self.on_held = None
         self.hook_errors = 0
+        # hold_fn(): while it returns True, step() selects nothing and writes
+        # nothing: a socket survey owns the threshold PWM and the select lines
+        # (it re-enters the channel it holds, so without this a live head's
+        # target landed on GP28 in the middle of the survey's readings).
+        # An error in it counts in hook_errors and refreshes as before.
+        self.hold_fn = None
+        self.held = 0            # steps skipped because hold_fn() said so
 
     # ---- slow update process -----------------------------------------
     def set_target(self, bell, duty):
@@ -212,6 +219,8 @@ class ThresholdRefresher:
     def step(self):
         """Fast refresh: re-write the next eligible bell's CURRENT target
         (whatever the slow process last set).  Returns its index, or None."""
+        if self._held():
+            return None
         for _ in range(len(self.bells)):
             b = self.bells[self._i % len(self.bells)]
             self._i += 1
@@ -245,6 +254,19 @@ class ThresholdRefresher:
             return b.index
         return None
 
+    def _held(self):
+        if self.hold_fn is None:
+            return False
+        try:
+            h = bool(self.hold_fn())
+        except Exception as e:
+            self.hook_errors += 1
+            self.last_error = repr(e)[:ERR_CHARS]
+            return False
+        if h:
+            self.held += 1
+        return h
+
     def stale(self):
         now = self.clock()
         return [i for i in self.target
@@ -265,7 +287,7 @@ class ThresholdRefresher:
         return {"targets": dict(self.target), "stale": self.stale(),
                 "interval_s": self.interval_s,
                 "interval_source": self.interval_source,
-                "skipped_busy": self.skipped_busy,
+                "skipped_busy": self.skipped_busy, "held": self.held,
                 "readback": dict(self.readback),
                 "errors": self.errors, "last_error": self.last_error}
 

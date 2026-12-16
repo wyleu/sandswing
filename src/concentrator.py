@@ -387,6 +387,9 @@ class Concentrator:
         self.unplug = UnplugWatch(self.n)
         self._unplugged = []         # (ch, mA) confirmed in the refresher, acted on in the loop
         self.refresher.on_held = self._unplug_held
+        # a re-survey (head put back, plug change) measures with the running
+        # heads' targets still set: the refresher keeps off GP21 meanwhile
+        self.refresher.hold_fn = self._survey_owns_threshold
         # USB and (optional) 5-pin MIDI: each port has its own notes/channel/SysEx
         outs = open_outputs(cfg, self.ticks.now, neopixel_gp=self.pinmap.get("neopixel_gp"))
         self.ring = Ring(self.inputs, self.lasers, outputs=outs,
@@ -1045,6 +1048,13 @@ class Concentrator:
         finally:
             bell.laser.duty_cycle = 0
         return counts_to_ma(on - dark)
+
+    # ---- a survey with heads already running -----------------------------------
+    def _survey_owns_threshold(self):
+        """ThresholdRefresher.hold_fn: the survey is measuring.  It expects
+        GP21 and every laser where it puts them (as at boot); a live head's
+        target written between its readings read as a crossed conductor."""
+        return self.survey_state.phase == SURVEYING
 
     # ---- a head unplugged while running (head_unplug.py) ----------------------
     def _unplug_watching(self, i):
