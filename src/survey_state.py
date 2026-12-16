@@ -71,6 +71,16 @@ class SurveyState:
 
 
 
+    def mark(self, ch, kind, why=None):
+        """One channel's kind changed without a survey (a head unplugged:
+        head_unplug.py).  kinds and last_result follow; the last survey
+        measurements (m: its dark level) are kept."""
+        self.kinds[ch] = kind
+        r = dict(self.last_result.get(ch) or {})
+        r["kind"] = kind
+        r["why"] = list(why or [])
+        self.last_result[ch] = r
+
     def status(self):
         return {"phase": self.phase, "kinds": dict(self.kinds),
                 "doubt": self._doubt}

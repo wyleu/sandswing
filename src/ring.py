@@ -173,6 +173,22 @@ class Ring:
         self.lasers[ch].duty_cycle = int(duty)
         return True
 
+    def drop(self, ch):
+        """ch's head was unplugged (head_unplug.py): a sounding note ends,
+        its laser goes off, and it is no longer a head -- no strokes, no
+        notes -- until the next start() (a re-survey finds what is there)."""
+        if not 0 <= ch < self.n:
+            return
+        if self.sounding[ch]:
+            self.sounding[ch] = False
+            self._send(ch, False)
+        self.heads.pop(ch, None)
+        self.laser_only.pop(ch, None)
+        self.settling.pop(ch, None)
+        self.rest_held.pop(ch, None)
+        self.prev_held.pop(ch, None)
+        self.lasers[ch].duty_cycle = 0
+
     def settle(self):
         """Sense loop, after the edges: a relit head whose settle is over
         learns its rest level now.  Cheap when none is settling."""

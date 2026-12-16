@@ -136,6 +136,12 @@ class ThresholdRefresher:
         self._i = 0
         self.skipped_busy = 0
         self.idle_s = 0.01       # nothing to refresh: don't spin
+        # on_held(bell): called while a channel is selected AT ITS OWN target
+        # (after the dwell), so a reading on the shared select lines then
+        # cannot pull that channel's hold cap (head_unplug.py's laser mA).
+        # Never raises out of step(); its errors are counted here.
+        self.on_held = None
+        self.hook_errors = 0
 
     # ---- slow update process -----------------------------------------
     def set_target(self, bell, duty):
@@ -222,6 +228,12 @@ class ThresholdRefresher:
                 if self.drive.duty != want:
                     self.drive.set(b.y, want)       # RC settle + GP28 verify
                 self.tower.pins.sleep(self.dwell_s)  # hold cap follows node
+                if self.on_held is not None:
+                    try:
+                        self.on_held(b)
+                    except Exception as e:
+                        self.hook_errors += 1
+                        self.last_error = repr(e)[:ERR_CHARS]
             finally:
                 try:
                     if self.drive is not None and self.drive.back is not None:

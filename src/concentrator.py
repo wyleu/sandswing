@@ -95,7 +95,7 @@ from ring import Ring, FULL, MIN_STROKE_GAP_MS
 from midi_marks import MidiMarks
 from midi_ports import open_outputs
 from serial_status import open_serial_status
-from tune import Tuner, open_serial_tune, laser_pwm_hz
+from tune import Tuner, open_serial_tune, laser_pwm_hz, TUNE_ADC_N
 from pt_level import open_pt_level, brief as pt_brief
 from align_scope import Aligner, SERIAL_CID
 from heads_cc import open_cc
@@ -110,7 +110,9 @@ from sntp_pico import TickClock
 from survey_state import SurveyState, SURVEYING, SETTLED, IDLE as SURVEY_IDLE
 from mux_errors import ChannelBusy
 from laser_measure import counts_to_ma
-from adc_avg import avg as _avg
+from adc_avg import avg as _avg, paced_avg
+from signal_bands import FLOOR_COUNTS
+from head_unplug import UnplugWatch, WATCH_NAMES, on_ma, UNPLUG_MA, UNPLUG_CONFIRM_N, UNPLUG_CONFIRM_S
 from hb_slim import HB_UDP_NET
 if NET_OFF:
     # no link to supervise: no LinkHealth, heartbeat datagram, radio or Pico
@@ -180,6 +182,7 @@ EMPTY_SETTLE_S = 0.02        # laser on -> read the sense ADC
 # (the same laser-on settle as above); edges stamped before are skipped
 LASER_REPWM_SETTLE_MS = int(EMPTY_SETTLE_S * 1000)
 EMPTY_HEAD_MA = 5.0          # laser current that means a head is now fitted
+# a head unplugged while running: head_unplug.py (UNPLUG_MA, the confirm rule)
 
 cfg.banner()                     # cfg: read at the top (link.ring_send picks the imports)
 
@@ -378,6 +381,12 @@ class Concentrator:
         self.refresher = refresher_from_cfg(self.mux, self.bells,
                                             self.pinmap["raw"].get("threshold_mux") or {},
                                             gate=self.gate, cfg=cfg)
+        # a head pulled out while running (head_unplug.py): new heads are read
+        # inside the refresher's own select of them (their hold cap at its own
+        # target); old / laser test heads in _watch_heads
+        self.unplug = UnplugWatch(self.n)
+        self._unplugged = []         # (ch, mA) confirmed in the refresher, acted on in the loop
+        self.refresher.on_held = self._unplug_held
         # USB and (optional) 5-pin MIDI: each port has its own notes/channel/SysEx
         outs = open_outputs(cfg, self.ticks.now, neopixel_gp=self.pinmap.get("neopixel_gp"))
         self.ring = Ring(self.inputs, self.lasers, outputs=outs,
@@ -880,28 +889,33 @@ class Concentrator:
             r = results.get(i) or {}
             kind = kinds.get(i, r.get("kind", "unknown"))
             why = [str(w) for w in (r.get("why") or [])][:WHY_LINES_MAX]
-            c = self.chan[i]
-            prev = c["kind"]
-            changed = kind != prev
-            emit("ch %d %s: %s%s" % (i + 1, kind, "; ".join(why) or "-",
-                                     (" (was %s)" % prev) if changed else ""))
-            c["kind"], c["why"] = kind, why
-            if not changed:
-                continue
-            ev = {}
-            try:                                 # never let a report stop the ring
-                ev = self.events.make(self.sntp, "channel",
-                                      {"ch": i + 1, "kind": kind,
-                                       "prev_kind": prev, "why": why})
-                send(ev)
-            except Exception as e:
-                emit("channel event ch %d: %r" % (i + 1, e))
-            if kind == "fault":
-                c["latched"] = {"why": why, "seq": ev.get("seq"),
-                                "uptime_s": int(time.monotonic() - self.boot_at),
-                                "utc_ms": ev.get("utc_ms")}
-            else:
-                c["latched"] = None
+            self._chan_result(i, kind, why)
+
+    def _chan_result(self, i, kind, why):
+        """One channel's kind and why: its console line, and a stored
+        "channel" event when the kind changed (a survey, or a head unplugged)."""
+        c = self.chan[i]
+        prev = c["kind"]
+        changed = kind != prev
+        emit("ch %d %s: %s%s" % (i + 1, kind, "; ".join(why) or "-",
+                                 (" (was %s)" % prev) if changed else ""))
+        c["kind"], c["why"] = kind, why
+        if not changed:
+            return
+        ev = {}
+        try:                                 # never let a report stop the ring
+            ev = self.events.make(self.sntp, "channel",
+                                  {"ch": i + 1, "kind": kind,
+                                   "prev_kind": prev, "why": why})
+            send(ev)
+        except Exception as e:
+            emit("channel event ch %d: %r" % (i + 1, e))
+        if kind == "fault":
+            c["latched"] = {"why": why, "seq": ev.get("seq"),
+                            "uptime_s": int(time.monotonic() - self.boot_at),
+                            "utc_ms": ev.get("utc_ms")}
+        else:
+            c["latched"] = None
 
     def survey_status(self):
         """/status parts.survey: kind + why per channel, and for a fault the
@@ -1032,6 +1046,100 @@ class Concentrator:
             bell.laser.duty_cycle = 0
         return counts_to_ma(on - dark)
 
+    # ---- a head unplugged while running (head_unplug.py) ----------------------
+    def _unplug_watching(self, i):
+        """ch i is a lit head of the running ring whose laser current may be
+        read now: survey idle, and the ONE measurement gate (tune.may_adjust:
+        tower quiet, awake only for stuck heads, or a bench lease)."""
+        r = self.ring
+        if self.head[i] not in WATCH_NAMES or not r.running:
+            return False
+        if i not in r.heads and i not in r.laser_only:
+            return False
+        if i in r.dark or i in r.settling:   # switched off / relit: not judged
+            return False
+        if self.survey_state.phase != SURVEY_IDLE:
+            return False
+        tn = getattr(self, "tune", None)
+        return tn is not None and tn.may_adjust()
+
+    def _head_ma(self, bell):
+        """On-current mA of a running head's laser, read at its running duty
+        (never switched off, so its level, a stroke or not, is untouched):
+        one paced GP26 burst (tune's), above the survey's dark level.
+        None: the mux is held by another channel, or the duty is too low."""
+        try:
+            duty = int(bell.laser.duty_cycle)
+        except Exception:
+            return None
+        try:
+            with self.mux.select(bell):          # re-entrant inside the refresher's
+                counts, _, _ = paced_avg(bell.sense.adc, TUNE_ADC_N,
+                                         self.tune.burst_ns(bell.laser), self.tune.now_ns)
+        except ChannelBusy:
+            return None
+        r = (self.survey_state.last_result or {}).get(bell.index) or {}
+        dark = (r.get("m") or {}).get("dark", FLOOR_COUNTS)
+        return on_ma(counts, dark, duty)
+
+    def _unplug_read(self, bell):
+        """One reading if due; a confirmed removal is queued for the loop."""
+        i = bell.index
+        now = self.unplug.clock()
+        if not self.unplug.due(i, now) or not self._unplug_watching(i):
+            return
+        ma = self._head_ma(bell)
+        if ma is not None and self.unplug.reading(i, ma, now):
+            self._unplugged.append((i, ma))
+
+    def _unplug_held(self, bell):
+        """ThresholdRefresher.on_held: a new head selected at its own target."""
+        if self.head[bell.index] == "new":
+            self._unplug_read(bell)
+
+    def _watch_heads(self):
+        """Sense loop: old / laser test heads (no threshold target, so the
+        refresher never selects them) get their own reading, one per pass;
+        then act on any removal confirmed.  Not allowed now: no run of low
+        readings carries across."""
+        tn = getattr(self, "tune", None)
+        if tn is None or not tn.may_adjust() or self.survey_state.phase != SURVEY_IDLE:
+            self.unplug.pause()
+            del self._unplugged[:]               # a survey decides what is there
+            return
+        now = self.unplug.clock()
+        for i in range(self.n):
+            if self.head[i] in ("old", "laser") and self.unplug.due(i, now):
+                if self._unplug_watching(i):
+                    self._unplug_read(self.bells[i])
+                    break
+        while self._unplugged:
+            i, ma = self._unplugged.pop(0)
+            if self.head[i] in WATCH_NAMES:
+                self._head_removed(i, ma)
+
+    def _head_removed(self, i, ma):
+        """ch i's head is out: empty now, without a survey (that would stop
+        every other bell).  Its note ends, laser and threshold drive stop,
+        no strokes or MIDI; LED amber.  A head put back is found by
+        _watch_empty (or its first edge, a plug change) and surveyed."""
+        prev = self.survey_state.kinds.get(i, "unknown")
+        why = ["head removed: laser %.1f mA, under %.1f mA on %d readings over %.0f s"
+               % (ma, UNPLUG_MA, UNPLUG_CONFIRM_N, UNPLUG_CONFIRM_S)]
+        emit("%.3f ch %d head removed (was %s)" % (time.monotonic(), i + 1, prev))
+        self.ring.drop(i)
+        self.refresher.drop_target(i)
+        self.gate.clear(i)
+        self.gate.set_kind(i, "empty")
+        self.survey_state.mark(i, "empty", why)
+        self.edge_at[i] = None
+        self.fitted.discard(i)
+        self.tower.set_fitted(i, False)
+        self.tower.report(i, IDLE, False)
+        self._paint_kinds(self.survey_state.kinds, True)
+        self._chan_result(i, "empty", why)
+        self.unplug.forget(i)
+
     def close(self):
         """Release everything this file and tower_build claimed."""
         import mux_select
@@ -1079,6 +1187,7 @@ class Concentrator:
                                  self.survey_state.kinds)
             await self._start_ring(self.survey_state.kinds)
         await self._watch_empty(time.monotonic())
+        self._watch_heads()
         self.guard.loop_tick()
 
     async def sense_task(self):  # or loop()

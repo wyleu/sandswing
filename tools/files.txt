@@ -57,5 +57,6 @@ sand_status.py
 bell_machine.py
 sand_event.py
 survey_state.py
+head_unplug.py
 fake_strokes.py
 midi-5pin_test.py
