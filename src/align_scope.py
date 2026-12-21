@@ -71,16 +71,17 @@ LASER_TEST_KINDS = ("head_laser",)          # = tune.LASER_TEST_KINDS: drive and
 WHY_LASER_TEST = "laser test head: no PT side"   # = tune.WHY_LASER_TEST
 _KEYS = ("cmd", "ch", "scope", "thr", "drive", "info", "thr_mid",
          "sweep", "use", "save", "label", "forget", "saved", "pwm_hz", "chatter", "gap_ms",
-         "drive10", "laser", "lasers", "bench")
+         "drive10", "thr10", "laser", "lasers", "bench")
 CHATTER_OPS = ("start", "stop", "report")      # = tune.CHATTER_OPS
 SWEEP_TICK_S = 0.05             # = sweep.SWEEP_TICK_S (sweep.py loads on the first sweep)
 T_SWEEP = "align_sweep"         # a sweep point (the /ws path; USB: heads_cc point)
 T_SLOT = "align_slot"           # one channel's saved line-up values (head_store)
 T_CHATTER = "align_chatter"     # one channel's chatter counts (the /ws path; USB: heads_cc)
 # page key -> (tune.Tuner command, field)
-# ("drive10": the big step, to the next whole tune.LASER_BIG_STEP_PCT of full drive)
+# ("drive10": the big step, to the next whole tune.LASER_BIG_STEP_PCT of full drive;
+#  "thr10": the same big step for the threshold, tune.THR_BIG_STEP_PCT)
 _TUNE = {"thr": ("tune", "thr_step"), "drive": ("drive", "drive_step"),
-         "drive10": ("drive", "drive_big")}
+         "drive10": ("drive", "drive_big"), "thr10": ("tune", "thr_big")}
 # what an on / off ack says (heads_cc.WHAT)
 LASER_WHAT = {True: "laser_on", False: "laser_off"}
 LASERS_WHAT = {True: "lasers_on", False: "lasers_off"}
@@ -221,7 +222,7 @@ def parse_command(text, n_channels):
         return "use", ch - 1, (u[0], u[1])
     if "save" in d:
         return "save", ch - 1, (_slot(d["save"]), head_store.check_label(d.get("label")))
-    for key in ("thr", "drive", "drive10"):
+    for key in ("thr", "drive", "drive10", "thr10"):
         if key in d:
             v = d[key]
             if isinstance(v, bool) or not isinstance(v, (int, float)) or v == 0:

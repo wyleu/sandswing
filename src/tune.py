@@ -69,6 +69,10 @@ LASER_MAX_MA = 60.0
 LASER_BIG_STEP_PCT = 10
 LASER_BIG_MARKS = PCT // LASER_BIG_STEP_PCT          # 10 marks above 0
 LASER_BIG_SNAP = LASER_FINE_STEP                     # half a percent
+# The page's big threshold steps ("-10 %" / "+10 %", align "thr10"): the same
+# marks as the drive, THR_BIG_STEP_PCT of full duty apart, clamped to
+# threshold.min_duty .. max_duty.
+THR_BIG_STEP_PCT = LASER_BIG_STEP_PCT
 # A laser switched back on (Tuner.laser_on): its head is not a bell for
 # this long, then the Ring learns its rest level again (ring.Ring.settle).
 # The same 0.3 s the concentrator waits after a survey (SETTLE_S) before
@@ -212,26 +216,34 @@ def drive_step(cur, sign, s):
     return cur + sign * s["step"]
 
 
-def big_mark(k):
-    """Drive duty of the k-th LASER_BIG_STEP_PCT mark (0 .. LASER_BIG_MARKS)."""
-    return FULL * k // LASER_BIG_MARKS
+def big_mark(k, marks=LASER_BIG_MARKS):
+    """Duty of the k-th mark (0 .. marks) of marks equal steps of full duty."""
+    return FULL * k // marks
 
 
-def drive_big_step(cur, sign):
+def drive_big_step(cur, sign, marks=LASER_BIG_MARKS):
     """The next drive for a big (10 %) press: the next mark strictly beyond
     cur in that direction, a mark within LASER_BIG_SNAP of cur counting as
-    cur; past the last mark: FULL up, 0 down (the caller clamps)."""
+    cur; past the last mark: FULL up, 0 down (the caller clamps).
+    marks: how many equal steps full duty is split into (the threshold's
+    big step passes PCT // THR_BIG_STEP_PCT)."""
     if sign > 0:
-        for k in range(LASER_BIG_MARKS + 1):
-            m = big_mark(k)
+        for k in range(marks + 1):
+            m = big_mark(k, marks)
             if m > cur + LASER_BIG_SNAP:
                 return m
         return FULL
-    for k in range(LASER_BIG_MARKS, -1, -1):
-        m = big_mark(k)
+    for k in range(marks, -1, -1):
+        m = big_mark(k, marks)
         if m < cur - LASER_BIG_SNAP:
             return m
     return 0
+
+
+def thr_big_step(cur, sign):
+    """The next threshold for a big (10 %) press: as drive_big_step, on the
+    THR_BIG_STEP_PCT marks (the caller clamps to the threshold limits)."""
+    return drive_big_step(cur, sign, PCT // THR_BIG_STEP_PCT)
 
 
 def tune_settings(cfg):
@@ -567,7 +579,7 @@ class Tuner:
         why = self._refuse(cmd, ch, now)
         if why is not None:
             return self._ack(cmd, ch, False, why)
-        if field in ("thr", "thr_step"):
+        if field in ("thr", "thr_step", "thr_big"):
             return self._set_thr(ch, field, value, now)
         return self._set_drive(ch, field, value, now)
 
@@ -662,6 +674,10 @@ class Tuner:
             cur = h.refresher.default_duty
         if field == "thr_step":
             new = clamp_duty(cur + value * s["step"], s["min_duty"], s["max_duty"])
+            if new == cur and ch in h.refresher.target:
+                return self._ack("tune", ch, False, "at limit")
+        elif field == "thr_big":
+            new = clamp_duty(thr_big_step(cur, value), s["min_duty"], s["max_duty"])
             if new == cur and ch in h.refresher.target:
                 return self._ack("tune", ch, False, "at limit")
         else:

@@ -73,6 +73,7 @@ Orange unloaded (`l50` >= `UNLOADED_MIN`), no switching as Orange is swept.
 | `{"cmd":"align","ch":N,"thr":1}` / `-1` | threshold target one settings step (`threshold.step`) |
 | `{"cmd":"align","ch":N,"drive":1}` / `-1` | laser duty one settings step (`laser.step`) |
 | `{"cmd":"align","ch":N,"drive10":1}` / `-1` | laser duty to the next whole 10 % of full drive (`tune.LASER_BIG_STEP_PCT`; 10, 20 .. 100 %, never below `laser.min_duty`); same refusals as `drive` |
+| `{"cmd":"align","ch":N,"thr10":1}` / `-1` | threshold target to the next whole 10 % of full duty (`tune.THR_BIG_STEP_PCT`; 10, 20 .. 90 %), within `threshold.min_duty`..`max_duty`; same refusals as `thr` |
 | `{"cmd":"align","ch":N,"laser":false}` / `true` | head N's laser off / back on (below, "Lasers off / on") |
 | `{"cmd":"align","lasers":false}` / `true` | every laser off / back on (no `ch`, nothing else in the frame) |
 | `{"cmd":"align","ch":N,"thr_mid":true}` | threshold target to the middle of `threshold.min_duty`..`max_duty` (32768 with the defaults; a new head is also seeded at `threshold.default_duty`, 32768) |
@@ -262,7 +263,7 @@ bells' NoteOns are on `midi.usb.channel`, 1).
 | 102 `CC_HEAD` | 7 | head (channel) 1-16; **starts** a report |
 | 103 `CC_FLAGS` | 7 | 1 comparator high now, 2 a low sample since the last report, 4 mA is an older reading, 8 tower quiet, 16 scope running on this head, 32 not quiet only because of stuck heads (stuck.py: thr / drive allowed), 64 comparator low = light on the PT (settings heads.pt_light "lowers", the default) |
 | 118 `CC_BENCH` | 7 | frame and ack reports: 1 the bench lease ("Ignore tower", below) is held, 0 not; absent: firmware without it |
-| 104 `CC_ACK_WHAT` | 7 | ack reports only: 1 thr, 2 drive, 3 scope, 4 bad, 5 thr_mid, 6 sweep, 7 sweep_end, 8 use, 9 save, 10 forget, 11 saved, 12 pwm, 13 chatter, 14 drive10, 15 laser_on, 16 laser_off, 17 lasers_on, 18 lasers_off (17 / 18 with head 0), 19 bench (head 0) |
+| 104 `CC_ACK_WHAT` | 7 | ack reports only: 1 thr, 2 drive, 3 scope, 4 bad, 5 thr_mid, 6 sweep, 7 sweep_end, 8 use, 9 save, 10 forget, 11 saved, 12 pwm, 13 chatter, 14 drive10, 15 laser_on, 16 laser_off, 17 lasers_on, 18 lasers_off (17 / 18 with head 0), 19 bench (head 0), 20 thr10 |
 | 105 `CC_ACK_WHY` | 7 | ack reports only: 0 ok; 1 not an active head, 2 tower not quiet, 3 survey running, 4 old head has no threshold, 5 too fast, 6 at limit, 7 laser is off, 8 laser current over max_ma, 9 busy, 10 timeout, 11 head gone, 12 low memory, 13 bad command, 14 no light on the PT, 15 stopped, 16 no PT wire, 17 sweep running, 18 not saved, 19 bad label, 20 near threshold, 21 pwm out of range, 22 pwm not changed, 23 no chatter test, 24 laser test head: no PT side, 25 scope not running, 127 other |
 | 107 `CC_SWEEP` | 7 | sweep point reports only: the point's index (0 = max drive) |
 | 108 `CC_SLOT` | 7 | saved-values reports only: 1 saved, 0 empty (CC_HEAD is the channel) |

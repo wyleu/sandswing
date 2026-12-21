@@ -551,4 +551,140 @@ def test_cc_carries_the_average_and_the_host_gets_on_current_from_drive():
     host_on = (ma14 / heads_cc.MA_UNITS) / (drv14 / heads_cc.MAX_14)
     assert abs(host_on - on) <= 0.05, (host_on, on)
 
+# ---- thr10: the page's big (10 %) threshold steps --------------------------------
+@case
+def test_thr10_parse():
+    import align_scope
+    P = align_scope.parse_command
+    assert P('{"cmd":"align","ch":1,"thr10":1}', 8) == ("thr10", 0, 1)
+    assert P('{"cmd":"align","ch":3,"thr10":-1}', 8) == ("thr10", 2, -1)
+    assert P('{"cmd":"align","ch":3,"thr10":5}', 8) == ("thr10", 2, 1)
+    for bad in ('{"cmd":"align","ch":1,"thr10":0}', '{"cmd":"align","ch":1,"thr10":true}',
+                '{"cmd":"align","ch":9,"thr10":1}'):
+        try:
+            P(bad, 8)
+        except ValueError:
+            continue
+        raise AssertionError("accepted: " + bad)
+    assert align_scope._TUNE["thr10"] == ("tune", "thr_big")
+    import heads_cc
+    assert heads_cc.WHAT["thr10"] == 20
+    assert len(set(heads_cc.WHAT.values())) == len(heads_cc.WHAT)
+
+
+@case
+def test_thr10_steps_up_and_down_to_the_next_ten_percent():
+    host = make_host()
+    t = tune.Tuner(host, clock_ms=lambda: 1000)
+    assert tune.THR_BIG_STEP_PCT == 10
+    marks = tune.PCT // tune.THR_BIG_STEP_PCT
+    now = [1000]
+    def big(sign):
+        now[0] += 1000
+        return t.handle("tune", 0, "thr_big", sign, now[0])
+    # seeded mid-rail (50 %): up to 60 %, down to 50 %, down to 40 %
+    assert host.refresher.target[0] == threshold_refresh.DEFAULT_DUTY
+    ack = big(1)
+    assert ack["ok"] and host.refresher.target[0] == tune.big_mark(6, marks), ack
+    ack = big(-1)
+    assert ack["ok"] and host.refresher.target[0] == tune.big_mark(5, marks), ack
+    ack = big(-1)
+    assert ack["ok"] and host.refresher.target[0] == tune.big_mark(4, marks), ack
+    # off a mark: 45.8 % up to 50 %, down to 40 %
+    now[0] += 1000
+    t.handle("tune", 0, "thr", 30000, now[0])
+    big(1)
+    assert host.refresher.target[0] == tune.big_mark(5, marks)
+    now[0] += 1000
+    t.handle("tune", 0, "thr", 30000, now[0])
+    big(-1)
+    assert host.refresher.target[0] == tune.big_mark(4, marks)
+    # the drive is not touched
+    assert int(host.bells[0].laser.duty_cycle) == 65535
+
+
+@case
+def test_thr10_clamped_to_the_threshold_limits():
+    host = make_host()
+    t = tune.Tuner(host, clock_ms=lambda: 1000)
+    s = t.settings["threshold"]
+    marks = tune.PCT // tune.THR_BIG_STEP_PCT
+    now = [1000]
+    def big(sign):
+        now[0] += 1000
+        return t.handle("tune", 0, "thr_big", sign, now[0])
+    # down: 10 %, then the floor (min_duty 0), then "at limit"
+    seen = []
+    for _ in range(6):
+        big(-1)
+        seen.append(host.refresher.target[0])
+    assert seen == [tune.big_mark(4, marks), tune.big_mark(3, marks), tune.big_mark(2, marks),
+                    tune.big_mark(1, marks), s["min_duty"], s["min_duty"]], seen
+    ack = big(-1)
+    assert ack["ok"] is False and ack["why"] == "at limit", ack
+    # up: ... 90 %, then full (max_duty), then "at limit"
+    seen = []
+    for _ in range(11):
+        big(1)
+        seen.append(host.refresher.target[0])
+    assert seen[-3:] == [tune.big_mark(9, marks), s["max_duty"], s["max_duty"]], seen
+    ack = big(1)
+    assert ack["ok"] is False and ack["why"] == "at limit", ack
+    # narrower limits from settings: clamp to them
+    s["min_duty"], s["max_duty"] = 20000, 45000
+    now[0] += 1000
+    t.handle("tune", 0, "thr", 30000, now[0])
+    big(-1)                                   # 30000 -> 40 % (26214), still above min
+    assert host.refresher.target[0] == tune.big_mark(4, marks)
+    big(-1)                                   # 40 % -> 30 %, clamped to min_duty
+    assert host.refresher.target[0] == 20000
+    ack = big(-1)
+    assert ack["ok"] is False and ack["why"] == "at limit" and host.refresher.target[0] == 20000, ack
+    now[0] += 1000
+    t.handle("tune", 0, "thr", 40000, now[0])
+    big(1)                                    # 40000 -> 70 % (45874), clamped to max_duty
+    assert host.refresher.target[0] == 45000
+    ack = big(1)
+    assert ack["ok"] is False and ack["why"] == "at limit" and host.refresher.target[0] == 45000, ack
+
+
+@case
+def test_thr10_refused_while_the_tower_is_not_quiet_and_on_heads_without_threshold():
+    host = make_host()
+    t = tune.Tuner(host, clock_ms=lambda: 1000)
+    before = host.refresher.target[0]
+    host.tower.tower = "active"
+    ack = t.handle("tune", 0, "thr_big", 1, 1000)
+    assert ack["ok"] is False and "not quiet" in ack["why"], ack
+    assert host.refresher.target[0] == before
+    host.tower.tower = "inactive"
+    ack = t.handle("tune", 1, "thr_big", 1, 2000)     # head_old: no threshold
+    assert ack["ok"] is False and "no threshold" in ack["why"], ack
+    ack = t.handle("tune", 2, "thr_big", -1, 3000)    # empty
+    assert ack["ok"] is False and "not an active head" in ack["why"], ack
+
+
+@case
+def test_thr10_through_the_aligner_acks_what_thr10():
+    import align_scope
+    host = make_host()
+    clock = [1000]
+    host.tune = tune.Tuner(host, clock_ms=lambda: clock[0])
+    host._prev_held = [False] * 4
+    host.pt_level = None
+    sent = []
+    al = align_scope.Aligner(host, lambda cid, obj: sent.append(obj) or True,
+                             lambda: clock[0], ("sandswing", "pico", "b00t"),
+                             mem_free=lambda: 100000, log=lambda *a: None)
+    clock[0] += 1000
+    al.on_message(7, '{"cmd":"align","ch":1,"thr10":1}')
+    al.tick()
+    acks = [o["body"] for o in sent if o.get("type") == "align_ack"]
+    assert acks and acks[-1]["what"] == "thr10" and acks[-1]["ok"], acks
+    marks = tune.PCT // tune.THR_BIG_STEP_PCT
+    assert host.refresher.target[0] == tune.big_mark(6, marks)
+    assert acks[-1]["thr"] == tune.big_mark(6, marks), acks[-1]
+
+
+
 finish()

@@ -75,7 +75,8 @@ FLAG_STUCK = 32                # not quiet only because of stuck heads (stuck.py
 WHAT = {"thr": 1, "drive": 2, "scope": 3, "bad": 4, "thr_mid": 5, "sweep": 6,
         "sweep_end": 7, "use": 8, "save": 9, "forget": 10, "saved": 11, "pwm": 12,
         "chatter": 13, "drive10": 14, "laser_on": 15, "laser_off": 16, "lasers_on": 17,
-        "lasers_off": 18, "bench": 19}
+        "lasers_off": 18, "bench": 19,
+        "thr10": 20}
 # refusal text (tune.Tuner / align_scope) -> code, by prefix; 127: anything else
 WHY = (("bad label", 19), ("not an active head", 1), ("tower not quiet", 2), ("survey running", 3),
        ("old head has no threshold", 4), ("too fast", 5), ("at limit", 6),
