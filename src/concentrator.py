@@ -100,6 +100,7 @@ from pt_level import open_pt_level, brief as pt_brief
 from align_scope import Aligner, SERIAL_CID
 from heads_cc import open_cc
 from head_store import open_store
+from bell_map import open_bell_map, DEFAULT_MAP, DEFAULT_DELAYS
 import panel
 
 from board_pins import release
@@ -406,6 +407,10 @@ class Concentrator:
         # here, written only by the sandheads page's explicit save / forget
         self.head_store = open_store(log=emit)
         self.tune.use_saved(self.head_store)
+        # channel->bell map and per-channel MIDI delay_ms in NVM (bell_map.py)
+        self.bell_map = open_bell_map(log=emit)
+        if self.bell_map is not None:
+            self.ring.set_bell_map(self.bell_map.bell_map, self.bell_map.delay_ms)
         port = self.serial_status.port if self.serial_status is not None else None
         if port is None:
             try:
@@ -1338,6 +1343,9 @@ class Concentrator:
             "thr": self.refresher.serial_thr(self.n),
             # 1-based channels whose laser was switched off on the sandheads page
             "lasers_off": self.ring.lasers_off(),
+            # channel->bell map (1..8) and per-channel MIDI delay_ms (0..2000)
+            "bm": list(self.bell_map.bell_map) if getattr(self, "bell_map", None) is not None else list(DEFAULT_MAP),
+            "bd": list(self.bell_map.delay_ms) if getattr(self, "bell_map", None) is not None else list(DEFAULT_DELAYS),
         })
         st = getattr(self, "serial_tune", None)
         # the USB data port's command reader (tune.SerialTune.brief): lines
@@ -1425,6 +1433,11 @@ class Concentrator:
             if st is not None:
                 w = st.poll(now, busy=ss is not None and ss.busy())
                 wait = min(wait, w)
+            bm = getattr(self, "bell_map", None)
+            if bm is not None and bm.dirty and self.tower.tower == "inactive":
+                err = bm.flush_if_quiet(True)
+                if err:
+                    emit("bell_map flush: %s" % err)
             await asyncio.sleep(wait)
 
     def _udp_link_step(self, now, state):

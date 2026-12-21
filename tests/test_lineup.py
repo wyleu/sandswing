@@ -257,7 +257,7 @@ def test_nothing_else_uses_nvm():
         if fn.endswith(".py"):
             if ".nvm" in open(os.path.join(SRC, fn)).read():
                 users.append(fn)
-    assert users == ["head_store.py", "watchdog_guard.py"], users
+    assert users == ["bell_map.py", "head_store.py", "watchdog_guard.py"], users
 
 
 # ---- boot: saved values replace the defaults --------------------------------------

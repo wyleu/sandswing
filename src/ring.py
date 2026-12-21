@@ -46,6 +46,7 @@ MIN_STROKE_GAP_MS = 250
 # then its rest level is learnt again.
 NS_PER_MS = 1000000
 SEND_ERR_LOG_EVERY = 100   # legacy single-port sends that raised: logged on the 1st and every this many
+DELAY_QUEUE_MAX = 32       # bounded non-blocking scheduled MIDI delay queue
 
 
 def _ticks_ms():
@@ -87,7 +88,7 @@ def _note_msg(note, on):
 class Ring:
     def __init__(self, inputs, lasers, midi=None, notes=NOTES, send_fn=None,
                  clock_ms=None, min_gap_ms=MIN_STROKE_GAP_MS, stamp=None,
-                 outputs=None, marks=None):
+                 outputs=None, marks=None, bell_map=None, delay_ms=None):
         self.inputs = inputs
         self.lasers = lasers
         self.midi = midi
@@ -114,6 +115,18 @@ class Ring:
         self.send_errors = 0             # legacy path (no outputs): sends that raised
         self.dark = set()                # ch: laser switched off by the user (kept across start)
         self.settling = {}               # ch -> clock_ms: switched back on, level not a bell yet
+        # channel -> bell (1..len(notes)) and per-channel MIDI delay_ms (0..2000)
+        self.bell_map = list(range(1, len(notes) + 1))
+        self.delay_ms = [0] * len(notes)
+        if bell_map is not None or delay_ms is not None:
+            self.set_bell_map(bell_map, delay_ms)
+        # bounded non-blocking delay queue: [due_ms, seq, ch, on, t_edge, note_idx]
+        self._delay_q = []
+        self._delay_seq = 0
+        self.delay_drops = 0
+        # which channels have an actual NoteOn emitted on MIDI (for clean NoteOff on stop/drop)
+        self._midi_on = [False] * self.n
+        self._midi_on_idx = [None] * self.n
 
     def start(self, kinds, duty=None):
         """kinds: {ch: kind} from the survey.  Lasers on for heads only,
@@ -140,6 +153,44 @@ class Ring:
             print("%.3f LASERS OFF (switched off on the page)" % time.monotonic(),
                   sorted(c + 1 for c in self.dark))
 
+    def set_bell_map(self, bell_map=None, delay_ms=None):
+        """Update channel->bell map (1-based bell per 0-based ch) and per-channel
+        delay_ms.  Safe to call live; takes effect from the next stroke."""
+        if bell_map is not None:
+            n_notes = len(self.notes)
+            out = list(self.bell_map)
+            for i in range(min(len(bell_map), n_notes)):
+                b = int(bell_map[i])
+                if 1 <= b <= n_notes:
+                    out[i] = b
+            self.bell_map = out
+        if delay_ms is not None:
+            n_notes = len(self.notes)
+            out = list(self.delay_ms)
+            for i in range(min(len(delay_ms), n_notes)):
+                d = int(delay_ms[i])
+                if d >= 0:
+                    out[i] = d
+            self.delay_ms = out
+
+    def _note_idx(self, ch):
+        """0-based note table index for 0-based channel ch."""
+        if 0 <= ch < len(self.bell_map):
+            idx = self.bell_map[ch] - 1
+            if 0 <= idx < len(self.notes):
+                return idx
+        return ch
+
+    def _cancel_channel_delayed(self, ch):
+        """Drop any queued delayed notes for ch, and send NoteOff immediately
+        if a NoteOn was already emitted on MIDI for ch."""
+        if self._delay_q:
+            self._delay_q = [item for item in self._delay_q if item[2] != ch]
+        if 0 <= ch < self.n and self._midi_on[ch]:
+            idx = self._midi_on_idx[ch]
+            now = self.clock_ms()
+            self._emit(ch, False, now, now, self._note_idx(ch) if idx is None else idx)
+
     def laser_off(self, ch):
         """The user switched ch's laser off: dark until laser_on (kept across
         start).  A sounding note ends.  While the ring is stopped (a survey
@@ -150,7 +201,7 @@ class Ring:
         self.settling.pop(ch, None)
         if self.sounding[ch]:
             self.sounding[ch] = False
-            self._send(ch, False)
+        self._cancel_channel_delayed(ch)
         if self.running:
             self.lasers[ch].duty_cycle = 0
 
@@ -181,7 +232,7 @@ class Ring:
             return
         if self.sounding[ch]:
             self.sounding[ch] = False
-            self._send(ch, False)
+        self._cancel_channel_delayed(ch)
         self.heads.pop(ch, None)
         self.laser_only.pop(ch, None)
         self.settling.pop(ch, None)
@@ -190,8 +241,10 @@ class Ring:
         self.lasers[ch].duty_cycle = 0
 
     def settle(self):
-        """Sense loop, after the edges: a relit head whose settle is over
-        learns its rest level now.  Cheap when none is settling."""
+        """Sense loop, after the edges: drain any due delayed MIDI notes and
+        learn rest levels of relit heads whose settle is over."""
+        if self._delay_q:
+            self.flush_delayed()
         if not self.settling:
             return
         now = self.clock_ms()
@@ -208,21 +261,67 @@ class Ring:
         return ch in self.heads and (ch in self.dark or ch in self.settling)
 
     def _send(self, ch, on, t_ms=None):
-        """Note on/off.  An on is a stroke: its stamp SysEx goes right after
-        the NoteOn (t_ms: the sense edge's stamp; None = now).  The note is
-        recorded in self.marks only after every port has had it."""
-        now = self.clock_ms() if t_ms is None else t_ms
+        """Note on/off.  When delay_ms[ch] == 0 (and nothing is pending for ch),
+        emits immediately with zero latency overhead.  When delay_ms[ch] > 0,
+        queues (due_ms, seq, ch, on, t_edge, note_idx) for flush_delayed()."""
+        t_edge = self.clock_ms() if t_ms is None else t_ms
+        d_ms = self.delay_ms[ch] if 0 <= ch < len(self.delay_ms) else 0
+        # keep NoteOff matched to the NoteOn's mapped bell if map changed mid-note
+        if on:
+            idx = self._note_idx(ch)
+        else:
+            idx = self._midi_on_idx[ch] if (0 <= ch < self.n and self._midi_on_idx[ch] is not None) else self._note_idx(ch)
+            # if a delayed NoteOn for ch is still queued, match its note_idx
+            for item in self._delay_q:
+                if item[2] == ch and item[3]:
+                    idx = item[5]
+        if d_ms <= 0 and not any(item[2] == ch for item in self._delay_q):
+            self._emit(ch, on, t_edge, t_edge, idx)
+            return
+        due_ms = t_edge + (d_ms if d_ms > 0 else 0)
+        if len(self._delay_q) >= DELAY_QUEUE_MAX:
+            self._delay_q.pop(0)
+            self.delay_drops += 1
+        self._delay_seq += 1
+        self._delay_q.append((due_ms, self._delay_seq, ch, on, t_edge, idx))
+
+    def flush_delayed(self, now=None):
+        """Emit all queued delayed MIDI events with due_ms <= now, in
+        (due_ms, seq) order.  Non-blocking; cheap when queue is empty.
+        -> number of events emitted."""
+        if not self._delay_q:
+            return 0
+        now_ms = self.clock_ms() if now is None else now
+        due = []
+        keep = []
+        for item in self._delay_q:
+            if now_ms - item[0] >= 0:
+                due.append(item)
+            else:
+                keep.append(item)
+        if not due:
+            return 0
+        self._delay_q = keep
+        due.sort()
+        for due_ms, _seq, ch, on, t_edge, idx in due:
+            self._emit(ch, on, t_edge, due_ms, idx)
+        return len(due)
+
+    def _emit(self, ch, on, t_edge, t_stamp, note_idx):
+        """Emit one note immediately to every MIDI port and record its mark.
+        t_stamp: timestamp sent in the stroke SysEx (t_edge + delay_ms, i.e.
+        scheduled strike time so StampClock offset stays accurate)."""
         went = False                     # did any port take it (marks)
         if self.outputs:
             # midi_ports.open_outputs order: 5-pin first.  MidiOut.send never
             # raises, so one port's failure cannot skip another.
             for out in self.outputs:
-                if out.send(ch, on, now):
+                if out.send(note_idx, on, t_stamp):
                     went = True
-            note = self.notes[ch] if ch < len(self.notes) else (
-                self.outputs[0].notes[ch] if ch < len(self.outputs[0].notes) else 0)
+            note = self.notes[note_idx] if note_idx < len(self.notes) else (
+                self.outputs[0].notes[note_idx] if note_idx < len(self.outputs[0].notes) else 0)
         else:
-            note = self.notes[ch]
+            note = self.notes[note_idx]
             try:
                 if self._send_fn is not None:
                     self._send_fn(ch, note, on)
@@ -230,13 +329,16 @@ class Ring:
                     self.midi.send(_note_msg(note, on))
                 went = self._send_fn is not None or self.midi is not None
                 if on and self.stamp is not None:
-                    self.stamp.stroke(ch + 1, now)
+                    self.stamp.stroke(note_idx + 1, t_stamp)
             except Exception as e:          # never out of the sense loop
                 self.send_errors += 1
                 if self.send_errors % SEND_ERR_LOG_EVERY == 1:
                     print("midi: send failed (%d so far): %r" % (self.send_errors, e))
+        if 0 <= ch < self.n:
+            self._midi_on[ch] = bool(on)
+            self._midi_on_idx[ch] = note_idx if on else None
         if self.marks is not None:
-            self._mark(ch, on, note, now, went)
+            self._mark(ch, on, note, t_edge, went)
         has_out = self.outputs or self.midi or self._send_fn
         print("%.3f ch %d %s %d%s" % (time.monotonic(), ch + 1, "ON" if on else "OFF", note,
                                        "" if has_out else " (no midi)"))
@@ -290,8 +392,10 @@ class Ring:
             self._send(ch, on, t_ms)
 
     def clock(self):
-        """Sense loop, after the edges: a stamp clock message when none has
-        gone for a while (midi_stamp.MidiStamp.clock).  Cheap when not due."""
+        """Sense loop, after the edges: drain any due delayed notes, and send
+        a stamp clock message when none has gone for a while.  Cheap when idle."""
+        if self._delay_q:
+            self.flush_delayed()
         if self.outputs:
             for out in self.outputs:
                 out.clock()
@@ -303,8 +407,9 @@ class Ring:
         for ch in range(self.n):
             if self.sounding[ch]:
                 self.sounding[ch] = False
-                self._send(ch, False)
+            self._cancel_channel_delayed(ch)
             self.lasers[ch].duty_cycle = 0
+        self._delay_q = []
         self.running = False
 
     def status(self):

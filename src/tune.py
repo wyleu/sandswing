@@ -143,13 +143,14 @@ ERR_CHARS = 80
 # 1-based channels stuck.py calls stuck now (held / flickering, not a bell)
 BRIEF_KEYS = ("lines", "align", "bad", "errors", "last_error", "burst_us", "stuck")
 
-KNOWN_CMDS = ("tune", "drive", "tune_get")
+KNOWN_CMDS = ("tune", "drive", "tune_get", "bellmap")
 CHATTER_OPS = ("start", "stop", "report")
 ALIGN_MARK = '"align"'          # a line naming it goes to align_scope (cmd "align")
 # keys allowed on a command besides cmd (and ch, which is handled separately)
 _TUNE_KEYS = frozenset(("cmd", "ch", "thr", "thr_step"))
 _DRIVE_KEYS = frozenset(("cmd", "ch", "drive", "drive_step"))
 _GET_KEYS = frozenset(("cmd", "ch"))
+_BELLMAP_KEYS = frozenset(("cmd", "map", "delay_ms"))
 
 
 def _float(v, default):
@@ -267,6 +268,15 @@ def parse_command(text, n_channels):
             return "tune_get", None, None, None
         ch = _ch(d.get("ch"), n_channels)
         return "tune_get", ch, None, None
+    if cmd == "bellmap":
+        if keys - _BELLMAP_KEYS:
+            raise ValueError("unknown key")
+        if "map" not in d:
+            raise ValueError("no map")
+        from bell_map import validate_map, validate_delays
+        bmap = validate_map(d["map"])
+        delays = validate_delays(d.get("delay_ms"))
+        return "bellmap", None, None, (bmap, delays)
     ch = _ch(d.get("ch"), n_channels)
     if cmd == "tune":
         if keys - _TUNE_KEYS:
@@ -552,12 +562,35 @@ class Tuner:
             now = self.clock()
         if cmd == "tune_get":
             return self._get(ch)
+        if cmd == "bellmap":
+            return self._set_bellmap(value)
         why = self._refuse(cmd, ch, now)
         if why is not None:
             return self._ack(cmd, ch, False, why)
         if field in ("thr", "thr_step"):
             return self._set_thr(ch, field, value, now)
         return self._set_drive(ch, field, value, now)
+
+    def _set_bellmap(self, value):
+        bmap, delays = value
+        h = self.host
+        store = getattr(h, "bell_map", None)
+        ring = getattr(h, "ring", None)
+        quiet = getattr(getattr(h, "tower", None), "tower", None) == "inactive"
+        err = None
+        if store is not None:
+            err = store.set(bmap, delays, quiet=quiet)
+            if err is not None:
+                return self._ack("bellmap", None, False, err)
+            bmap = list(store.bell_map)
+            delays = list(store.delay_ms)
+        if ring is not None:
+            ring.set_bell_map(bmap, delays)
+        why = "deferred" if (store is not None and store.dirty) else None
+        ack = self._ack("bellmap", None, True, why)
+        ack["bm"] = list(bmap)
+        ack["bd"] = list(delays)
+        return ack
 
     def kind_of(self, ch):
         return self.host.gate.kind[ch]

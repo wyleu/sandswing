@@ -58,7 +58,8 @@ SERIAL_ERR_CHARS = 40          # last error kept, cut to this
 SERIAL_VIA = "usb_cdc"         # the line's "via": Sandbells knows it came by serial
 # heartbeat body fields the UDP heartbeat leaves out (memory, sense queue)
 SERIAL_BODY_EXTRA = ("mem_free", "gc_heap_kb", "edges_lost", "late_drains",
-                     "strokes_undelivered", "watchdog", "thr", "pt", "tune", "lasers_off")
+                     "strokes_undelivered", "watchdog", "thr", "pt", "tune", "lasers_off",
+                     "bm", "bd")
 NEWLINE = b"\n"
 # the build stamp: build_info.py name -> heartbeat body key (read once, at start)
 SERIAL_BUILD_FIELDS = (("GIT", "build"), ("PROJECT", "project"), ("BUILT", "built"))

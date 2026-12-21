@@ -20,6 +20,7 @@ pt_level.py
 align_scope.py
 heads_cc.py
 head_store.py
+bell_map.py
 sweep.py
 sense_keys.py
 tower_watch.py
