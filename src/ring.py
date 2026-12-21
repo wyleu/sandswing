@@ -127,7 +127,7 @@ class Ring:
         # which channels have an actual NoteOn emitted on MIDI (for clean NoteOff on stop/drop)
         self._midi_on = [False] * self.n
         self._midi_on_idx = [None] * self.n
-        # Zynthian sound (tune.py midi_vol): RAM only, a reboot forgets it
+        # Zynthian sound (tune.py midi_vol): loaded from NVM at boot (bell_map.py)
         from midi_ports import MIDI_VOLUME_DEFAULT
         self.midi_volume = MIDI_VOLUME_DEFAULT   # 0..MIDI_CC_MAX, kept while muted
         self.midi_muted = False
@@ -415,21 +415,37 @@ class Ring:
                 print("midi: cc send failed (%d so far): %r" % (self.send_errors, e))
         return went
 
-    def set_midi_vol(self, volume=None, mute=None):
+    def set_midi_vol(self, volume=None, mute=None, force=False):
         """Set the Zynthian volume (0..MIDI_CC_MAX) and / or mute (bool); None
-        leaves that one as it is.  Sends MIDI_CC_MUTE (127 muted, 0 not) and
-        MIDI_CC_VOLUME (0 while muted, else the volume), so a synth that only
-        follows CC 7 is silenced too.  Allowed while ringing."""
+        leaves that one as it is.  Sends only what changed, so moving the
+        volume slider never sends MIDI_CC_MUTE (which Zynthian MIDI-learn
+        could take for something else):
+          only the volume changed -> MIDI_CC_VOLUME only
+          only the mute changed   -> MIDI_CC_MUTE only
+          both changed            -> MIDI_CC_MUTE, then MIDI_CC_VOLUME
+          nothing changed         -> nothing
+        force=True (startup / resync) sends both whatever changed.
+        MIDI_CC_VOLUME is 0 while muted, else the volume, so a synth that
+        only follows CC 7 is silenced too.  Allowed while ringing."""
         from midi_ports import (MIDI_CC_MAX, MIDI_CC_MUTE, MIDI_CC_VOLUME,
                                 MIDI_MUTE_OFF, MIDI_MUTE_ON, MIDI_VOLUME_MIN)
+        was_vol, was_muted = self.midi_volume, self.midi_muted
         if volume is not None:
             self.midi_volume = max(MIDI_VOLUME_MIN, min(MIDI_CC_MAX, int(volume)))
         if mute is not None:
             self.midi_muted = bool(mute)
-        self.send_cc(MIDI_CC_MUTE, MIDI_MUTE_ON if self.midi_muted else MIDI_MUTE_OFF)
-        self.send_cc(MIDI_CC_VOLUME,
-                     MIDI_VOLUME_MIN if self.midi_muted else self.midi_volume)
+        vol_changed = self.midi_volume != was_vol
+        mute_changed = self.midi_muted != was_muted
+        if force or mute_changed:
+            self.send_cc(MIDI_CC_MUTE, MIDI_MUTE_ON if self.midi_muted else MIDI_MUTE_OFF)
+        if force or vol_changed:
+            self.send_cc(MIDI_CC_VOLUME,
+                         MIDI_VOLUME_MIN if self.midi_muted else self.midi_volume)
         return self.midi_volume, self.midi_muted
+
+    def midi_busy(self):
+        """True while a bell sounds or a delayed MIDI note is still waiting."""
+        return any(self.sounding) or bool(self._delay_q)
 
     def clock(self):
         """Sense loop, after the edges: drain any due delayed notes, and send
@@ -466,6 +482,47 @@ class Ring:
             st["stamp"] = self.stamp.status()
         return st
 
+
+
+# Startup / slow-Zynthian resync of the Zynthian sound (CC 102 + CC 7).
+# The Pico boots in about 2 s, Zynthian in about 30-60 s, so the boot send
+# can be missed: send again at these seconds after the boot send ...
+MIDI_VOL_RESYNC_AT_S = (15, 30, 60)
+# ... then every this many seconds, for as long as the Pico runs.
+MIDI_VOL_RESYNC_EVERY_S = 60
+MS_PER_S = 1000
+
+
+class MidiVolResync:
+    """Re-sends the current Zynthian volume and mute (both CCs, force) on a
+    gentle schedule.  step() is called from a background task, never the
+    sense loop, and sends nothing while a bell sounds or a delayed note
+    waits (midi_busy): a due resync then waits for the next idle step."""
+
+    def __init__(self, ring, start_ms):
+        self.ring = ring
+        self.start_ms = start_ms
+        self.next_boot = 0          # index into MIDI_VOL_RESYNC_AT_S
+        self.last_ms = start_ms     # last send (the boot send at start)
+        self.sent = 0
+
+    def due(self, now_ms):
+        since_start = now_ms - self.start_ms
+        if self.next_boot < len(MIDI_VOL_RESYNC_AT_S):
+            return since_start >= MIDI_VOL_RESYNC_AT_S[self.next_boot] * MS_PER_S
+        return now_ms - self.last_ms >= MIDI_VOL_RESYNC_EVERY_S * MS_PER_S
+
+    def step(self, now_ms):
+        """-> True if it re-sent now."""
+        if not self.due(now_ms) or self.ring.midi_busy():
+            return False
+        self.ring.set_midi_vol(force=True)
+        self.sent += 1
+        self.last_ms = now_ms
+        while self.next_boot < len(MIDI_VOL_RESYNC_AT_S) and \
+                now_ms - self.start_ms >= MIDI_VOL_RESYNC_AT_S[self.next_boot] * MS_PER_S:
+            self.next_boot += 1
+        return True
 
 if __name__ == "__main__" or __name__ == "<module>":
     # Standalone: concentrator.py does the setup, then rings.

@@ -166,30 +166,31 @@ def test_ring_defaults_and_mute_unmute_emit_cc102_and_cc7_on_every_port():
     rg = make_ring(outputs=outs)
     assert rg.midi_volume == MP.MIDI_VOLUME_DEFAULT and rg.midi_muted is False
 
+    # mute only: CC 102 only
     assert rg.set_midi_vol(mute=True) == (100, True)
     for s in (din, usb):
-        assert s.sent == [("cc", 102, 127), ("cc", 7, 0)], s.sent
+        assert s.sent == [("cc", 102, 127)], s.sent
         s.sent.clear()
 
     assert rg.set_midi_vol(mute=False) == (100, False)
     for s in (din, usb):
-        assert s.sent == [("cc", 102, 0), ("cc", 7, 100)], s.sent
+        assert s.sent == [("cc", 102, 0)], s.sent
         s.sent.clear()
 
-    # volume only, while unmuted
+    # volume only, while unmuted: CC 7 only (no CC 102 before it)
     assert rg.set_midi_vol(volume=40) == (40, False)
-    assert din.sent == [("cc", 102, 0), ("cc", 7, 40)]
+    assert din.sent == [("cc", 7, 40)]
     din.sent.clear()
 
-    # volume only, while muted: kept, but CC 7 stays 0
+    # volume only, while muted: kept, and CC 7 stays 0
     rg.set_midi_vol(mute=True)
     din.sent.clear()
     assert rg.set_midi_vol(volume=90) == (90, True)
-    assert din.sent == [("cc", 102, 127), ("cc", 7, 0)]
+    assert din.sent == [("cc", 7, 0)]
     din.sent.clear()
-    # unmute restores the kept volume
+    # unmute: CC 102 only (CC 7 was not changed by the mute)
     assert rg.set_midi_vol(mute=False) == (90, False)
-    assert din.sent == [("cc", 102, 0), ("cc", 7, 90)]
+    assert din.sent == [("cc", 102, 0)]
 
     # bounds 0 and 127
     din.sent.clear()
@@ -203,8 +204,8 @@ def test_ring_defaults_and_mute_unmute_emit_cc102_and_cc7_on_every_port():
 def test_ring_legacy_single_midi_path():
     m = Sink()
     rg = make_ring(midi=m)
-    rg.set_midi_vol(volume=12, mute=False)
-    assert m.sent == [("cc", 102, 0), ("cc", 7, 12)]
+    rg.set_midi_vol(volume=12, mute=False)      # volume changed, mute not
+    assert m.sent == [("cc", 7, 12)]
 
 
 @case
@@ -214,7 +215,9 @@ def test_one_failing_port_does_not_stop_the_other():
             MP.MidiOut("usb", usb, list(MP.DEFAULT_NOTES))]
     rg = make_ring(outputs=outs)
     rg.set_midi_vol(mute=True)
-    assert usb.sent == [("cc", 102, 127), ("cc", 7, 0)]
+    assert usb.sent == [("cc", 102, 127)]
+    rg.set_midi_vol(force=True)
+    assert usb.sent == [("cc", 102, 127), ("cc", 102, 127), ("cc", 7, 0)]
 
 
 # ---- serial command parsing ---------------------------------------------------
@@ -270,14 +273,14 @@ def test_serial_midi_vol_ack_and_allowed_while_ringing():
     a = port.acks()[-1]
     assert a["cmd"] == "midi_vol" and a["ok"] is True and a["why"] is None, a
     assert a["volume"] == 64 and a["mute"] is False
-    assert din.sent == [("cc", 102, 0), ("cc", 7, 64)]
+    assert din.sent == [("cc", 7, 64)]
 
     port.feed({"cmd": "midi_vol", "mute": True})
     st.poll(2.0)
     a = port.acks()[-1]
     assert a["ok"] is True and a["volume"] == 64 and a["mute"] is True
-    assert din.sent[-2:] == [("cc", 102, 127), ("cc", 7, 0)]
-    assert usb.sent[-2:] == [("cc", 102, 127), ("cc", 7, 0)]
+    assert din.sent[-1:] == [("cc", 102, 127)] and ("cc", 7, 0) not in din.sent
+    assert usb.sent[-1:] == [("cc", 102, 127)]
 
     port.feed({"cmd": "midi_vol", "mute": False, "volume": 20})
     st.poll(3.0)

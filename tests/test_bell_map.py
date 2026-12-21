@@ -403,4 +403,176 @@ def test_serial_status_heartbeat_carries_bm_and_bd():
     assert out["body"]["bd"] == [100, 0, 0, 0, 0, 0, 0, 25]
 
 
+# ---- NVM version 2: midi_vol / midi_mute, and version 1 images ---------------
+
+def v1_image(bell_map, delay_ms):
+    """A version 1 image exactly as sw-bellmap-v1 wrote it (30 bytes, CRC at 28)."""
+    b = bytearray(BM.V1_USED_B)
+    b[0] = BM.MAGIC[0]
+    b[1] = BM.MAGIC[1]
+    b[2] = BM.NVM_VERSION_V1
+    b[3] = BM.SLOTS
+    for i in range(BM.SLOTS):
+        b[BM.MAP_AT + i] = bell_map[i]
+        BM._put16(b, BM.DELAY_AT + i * BM.U16_B, delay_ms[i])
+    BM._put16(b, BM.V1_CRC_AT, BM.crc16(b, BM.V1_CRC_AT))
+    return b
+
+
+def put(nvm, img):
+    nvm.b[BM.NVM_OFFSET:BM.NVM_OFFSET + len(img)] = img
+
+
+@case
+def test_v2_layout_and_round_trip_with_crc():
+    assert BM.NVM_VERSION == 2
+    assert BM.NVM_USED_B == 32 <= BM.NVM_SIZE
+    assert BM.V1_USED_B == 30
+    assert BM.DEFAULT_MIDI_VOL == midi_ports.MIDI_VOLUME_DEFAULT
+    nvm = CPNvm()
+    st = BM.BellMapStore(nvm)
+    assert st.set([8, 1, 4, 3, 5, 6, 2, 7], [0, 5, 10, 15, 20, 25, 30, 2000]) is None
+    assert st.set_sound(37, True) is None
+    img = bytes(nvm.b[BM.NVM_OFFSET:BM.NVM_OFFSET + BM.NVM_USED_B])
+    assert img[2] == BM.NVM_VERSION
+    assert img[BM.MIDI_VOL_AT] == 37 and img[BM.MIDI_MUTE_AT] == BM.MIDI_MUTE_ON_B
+    end = BM.NVM_USED_B - BM.CRC_B
+    assert BM.crc16(img, end) == BM._u16(img, end)
+    back = BM.BellMapStore(nvm)
+    assert back.state == "ok" and back.version == 2
+    assert back.bell_map == [8, 1, 4, 3, 5, 6, 2, 7]
+    assert back.delay_ms == [0, 5, 10, 15, 20, 25, 30, 2000]
+    assert back.midi_vol == 37 and back.midi_mute is True
+    # bellmap set keeps the sound
+    assert back.set([1, 2, 3, 4, 5, 6, 7, 8]) is None
+    again = BM.BellMapStore(nvm)
+    assert again.midi_vol == 37 and again.midi_mute is True
+    assert again.set_sound(0, False) is None
+    assert BM.BellMapStore(nvm).midi_vol == 0
+    assert again.set_sound(127, None) is None
+    assert BM.BellMapStore(nvm).midi_vol == 127
+
+
+@case
+def test_v2_corruption_and_bad_values_fall_back_to_defaults():
+    nvm = CPNvm()
+    st = BM.BellMapStore(nvm)
+    st.set([8, 1, 4, 3, 5, 6, 2, 7], [1] * 8)
+    st.set_sound(37, True)
+    for at in (BM.MAP_AT, BM.MIDI_VOL_AT, BM.MIDI_MUTE_AT, BM.NVM_USED_B - 1):
+        saved = nvm.b[BM.NVM_OFFSET + at]
+        nvm.b[BM.NVM_OFFSET + at] = saved ^ 0x01
+        bad = BM.BellMapStore(nvm)
+        assert bad.state == "bad checksum", (at, bad.state)
+        assert bad.bell_map == list(BM.DEFAULT_MAP)
+        assert bad.midi_vol == BM.DEFAULT_MIDI_VOL and bad.midi_mute is BM.DEFAULT_MIDI_MUTE
+        nvm.b[BM.NVM_OFFSET + at] = saved
+    # valid CRC but out-of-range sound or mute byte -> bad values -> defaults
+    for at, val in ((BM.MIDI_VOL_AT, 128), (BM.MIDI_MUTE_AT, 2)):
+        img = st.image([8, 1, 4, 3, 5, 6, 2, 7], [1] * 8, 37, True)
+        img[at] = val
+        end = BM.NVM_USED_B - BM.CRC_B
+        BM._put16(img, end, BM.crc16(img, end))
+        put(nvm, img)
+        bad = BM.BellMapStore(nvm)
+        assert bad.state == "bad values", (at, bad.state)
+        assert bad.bell_map == list(BM.DEFAULT_MAP)
+        assert bad.midi_vol == BM.DEFAULT_MIDI_VOL and bad.midi_mute is False
+    # unknown version
+    img = st.image([8, 1, 4, 3, 5, 6, 2, 7], [1] * 8, 37, True)
+    img[2] = 3
+    put(nvm, img)
+    assert BM.BellMapStore(nvm).state == "bad version"
+
+
+@case
+def test_v1_image_keeps_map_and_delays_and_defaults_sound():
+    nvm = CPNvm()
+    put(nvm, v1_image([1, 4, 6, 8, 5, 3, 7, 2], [0, 10, 0, 20, 0, 30, 0, 40]))
+    before = bytes(nvm.b)
+    st = BM.BellMapStore(nvm)
+    assert st.state == "ok" and st.version == 1
+    assert st.bell_map == [1, 4, 6, 8, 5, 3, 7, 2]
+    assert st.delay_ms == [0, 10, 0, 20, 0, 30, 0, 40]
+    assert st.midi_vol == BM.DEFAULT_MIDI_VOL and st.midi_mute is False
+    assert bytes(nvm.b) == before and nvm.writes == 0 and st.dirty is False
+    # the next change stores version 2 with the kept map / delays
+    assert st.set_sound(55, None) is None
+    assert nvm.writes == 1
+    back = BM.BellMapStore(nvm)
+    assert back.version == 2
+    assert back.bell_map == [1, 4, 6, 8, 5, 3, 7, 2]
+    assert back.delay_ms == [0, 10, 0, 20, 0, 30, 0, 40]
+    assert back.midi_vol == 55 and back.midi_mute is False
+
+
+@case
+def test_v1_corrupt_or_bad_values_still_fall_back():
+    nvm = CPNvm()
+    img = v1_image([1, 4, 6, 8, 5, 3, 7, 2], [0] * 8)
+    img[BM.MAP_AT] ^= 0x01
+    put(nvm, img)
+    bad = BM.BellMapStore(nvm)
+    assert bad.state == "bad checksum" and bad.bell_map == list(BM.DEFAULT_MAP)
+    img = v1_image([1, 4, 6, 8, 5, 3, 7, 2], [0] * 8)
+    img[BM.MAP_AT] = 9
+    BM._put16(img, BM.V1_CRC_AT, BM.crc16(img, BM.V1_CRC_AT))
+    put(nvm, img)
+    assert BM.BellMapStore(nvm).state == "bad values"
+
+
+@case
+def test_sound_unchanged_writes_nothing_and_deferral():
+    nvm = CPNvm()
+    st = BM.BellMapStore(nvm)
+    assert st.set_sound(BM.DEFAULT_MIDI_VOL, False) is None    # empty NVM, defaults
+    assert nvm.writes == 0
+    assert st.set_sound(60, None) is None
+    assert nvm.writes == 1
+    assert st.set_sound(60, False) is None                     # same again
+    assert st.set_sound(None, False) is None
+    assert st.set_sound(60, 0) is None
+    assert nvm.writes == 1
+    assert st.set(list(st.bell_map), list(st.delay_ms)) is None  # bellmap unchanged
+    assert nvm.writes == 1
+    # ringing: deferred, nothing written until quiet
+    assert st.set_sound(70, True, quiet=False) is None
+    assert st.dirty is True and nvm.writes == 1
+    assert st.midi_vol == 70 and st.midi_mute is True
+    assert st.flush_if_quiet(False) is None and nvm.writes == 1
+    assert st.flush_if_quiet(True) is None
+    assert st.dirty is False and nvm.writes == 2
+    back = BM.BellMapStore(nvm)
+    assert back.midi_vol == 70 and back.midi_mute is True
+    # deferred, then put back to the stored values: flush writes nothing
+    st.set_sound(71, None, quiet=False)
+    assert st.dirty is True
+    st.set_sound(70, None, quiet=False)
+    assert st.flush_if_quiet(True) is None
+    assert st.dirty is False and nvm.writes == 2
+    # bad values refused, nothing changed
+    for args in ((128, None), (-1, None), (True, None), (None, 2), (None, "yes")):
+        try:
+            st.set_sound(*args)
+            assert False, args
+        except ValueError:
+            pass
+    assert st.midi_vol == 70 and nvm.writes == 2
+
+
+@case
+def test_v1_with_default_sound_is_not_rewritten_for_nothing():
+    nvm = CPNvm()
+    put(nvm, v1_image([1, 4, 6, 8, 5, 3, 7, 2], [0] * 8))
+    st = BM.BellMapStore(nvm)
+    # same default sound again: no change asked, but v1 -> stays as is (no write)
+    assert st.set_sound(BM.DEFAULT_MIDI_VOL, False) is None
+    assert nvm.writes == 1          # upgraded to version 2 once
+    assert st.set_sound(BM.DEFAULT_MIDI_VOL, False) is None
+    assert nvm.writes == 1
+    back = BM.BellMapStore(nvm)
+    assert back.bell_map == [1, 4, 6, 8, 5, 3, 7, 2]
+    assert back.midi_vol == BM.DEFAULT_MIDI_VOL
+
+
 finish()

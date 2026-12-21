@@ -91,7 +91,7 @@ from connector_boards import DEFAULT_BOARDS
 from socket_survey import SocketSurvey, survey_all
 from channel_gate import ChannelGate
 from threshold_refresh import refresher_from_cfg, threshold_settings
-from ring import Ring, FULL, MIN_STROKE_GAP_MS
+from ring import Ring, FULL, MIN_STROKE_GAP_MS, MidiVolResync
 from midi_marks import MidiMarks
 from midi_ports import open_outputs
 from serial_status import open_serial_status
@@ -411,6 +411,15 @@ class Concentrator:
         self.bell_map = open_bell_map(log=emit)
         if self.bell_map is not None:
             self.ring.set_bell_map(self.bell_map.bell_map, self.bell_map.delay_ms)
+        # Zynthian sound kept in NVM (bell_map.py v2): apply the saved volume /
+        # mute, then send both CCs once now and again on the resync schedule
+        # (ring.MidiVolResync, stepped by serial_status_task) for a Zynthian
+        # that boots later than the Pico
+        if self.bell_map is not None:
+            self.ring.midi_volume = self.bell_map.midi_vol
+            self.ring.midi_muted = self.bell_map.midi_mute
+        self.ring.set_midi_vol(force=True)
+        self.midi_vol_resync = MidiVolResync(self.ring, self.ring.clock_ms())
         port = self.serial_status.port if self.serial_status is not None else None
         if port is None:
             try:
@@ -1346,7 +1355,7 @@ class Concentrator:
             # channel->bell map (1..8) and per-channel MIDI delay_ms (0..2000)
             "bm": list(self.bell_map.bell_map) if getattr(self, "bell_map", None) is not None else list(DEFAULT_MAP),
             "bd": list(self.bell_map.delay_ms) if getattr(self, "bell_map", None) is not None else list(DEFAULT_DELAYS),
-            # Zynthian sound (tune.py midi_vol): volume 0..127 and mute, RAM only
+            # Zynthian sound (tune.py midi_vol): volume 0..127 and mute, kept in NVM
             "mv": self.ring.midi_volume,
             "mm": self.ring.midi_muted,
         })
@@ -1424,7 +1433,7 @@ class Concentrator:
         """The heartbeat as a JSON line on usb_cdc.data (serial_status.py).
         SerialStatus.step never raises or waits; nothing to do without it."""
         ss, st = self.serial_status, getattr(self, "serial_tune", None)
-        if ss is None and st is None:
+        if ss is None and st is None and getattr(self, "midi_vol_resync", None) is None:
             return
         while True:
             now = time.monotonic()
@@ -1436,6 +1445,9 @@ class Concentrator:
             if st is not None:
                 w = st.poll(now, busy=ss is not None and ss.busy())
                 wait = min(wait, w)
+            rs = getattr(self, "midi_vol_resync", None)
+            if rs is not None:
+                rs.step(self.ring.clock_ms())
             bm = getattr(self, "bell_map", None)
             if bm is not None and bm.dirty and self.tower.tower == "inactive":
                 err = bm.flush_if_quiet(True)

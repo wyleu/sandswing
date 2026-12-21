@@ -605,14 +605,32 @@ class Tuner:
         return self._set_drive(ch, field, value, now)
 
     def _set_midi_vol(self, value):
-        """Zynthian volume / mute: Ring sends CC 102 (mute) and CC 7 (volume)
-        on every MIDI output.  Allowed while the tower is ringing.  RAM only."""
+        """Zynthian volume / mute: Ring sends only the CC that changed on every
+        MIDI output, and the values are kept in NVM (bell_map.py).  Allowed
+        while the tower is ringing."""
         volume, mute = value
         rg = self._ring()
         if rg is None:
             return self._ack("midi_vol", None, False, "no ring")
         vol, muted = rg.set_midi_vol(volume, mute)
-        ack = self._ack("midi_vol", None, True, None)
+        # keep it in NVM (bell_map.py): written now while quiet, deferred
+        # (dirty) while ringing; unchanged values write nothing
+        store = getattr(self.host, "bell_map", None)
+        why = None
+        if store is not None:
+            quiet = getattr(getattr(self.host, "tower", None), "tower", None) == "inactive"
+            try:
+                err = store.set_sound(vol, muted, quiet=quiet)
+            except ValueError as e:
+                err = str(e)
+            if err is not None:
+                ack = self._ack("midi_vol", None, False, err)
+                ack["volume"] = vol
+                ack["mute"] = muted
+                return ack
+            if store.dirty:
+                why = "deferred"
+        ack = self._ack("midi_vol", None, True, why)
         ack["volume"] = vol
         ack["mute"] = muted
         return ack
