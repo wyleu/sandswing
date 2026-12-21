@@ -127,6 +127,10 @@ class Ring:
         # which channels have an actual NoteOn emitted on MIDI (for clean NoteOff on stop/drop)
         self._midi_on = [False] * self.n
         self._midi_on_idx = [None] * self.n
+        # Zynthian sound (tune.py midi_vol): RAM only, a reboot forgets it
+        from midi_ports import MIDI_VOLUME_DEFAULT
+        self.midi_volume = MIDI_VOLUME_DEFAULT   # 0..MIDI_CC_MAX, kept while muted
+        self.midi_muted = False
 
     def start(self, kinds, duty=None):
         """kinds: {ch: kind} from the survey.  Lasers on for heads only,
@@ -390,6 +394,42 @@ class Ring:
         t_ms: the press's edge stamp, for the NoteOn's stamp SysEx."""
         if 0 <= ch < self.n:
             self._send(ch, on, t_ms)
+
+    def send_cc(self, cc, value):
+        """One Control Change to every MIDI output (5-pin first, then USB),
+        each on its own channel.  -> True if any port took it."""
+        went = False
+        if self.outputs:
+            for out in self.outputs:
+                if out.send_cc(cc, value):
+                    went = True
+            return went
+        try:
+            if self.midi is not None:
+                from midi_ports import cc_msg
+                self.midi.send(cc_msg(cc, value))
+                went = True
+        except Exception as e:          # never out of the command path
+            self.send_errors += 1
+            if self.send_errors % SEND_ERR_LOG_EVERY == 1:
+                print("midi: cc send failed (%d so far): %r" % (self.send_errors, e))
+        return went
+
+    def set_midi_vol(self, volume=None, mute=None):
+        """Set the Zynthian volume (0..MIDI_CC_MAX) and / or mute (bool); None
+        leaves that one as it is.  Sends MIDI_CC_MUTE (127 muted, 0 not) and
+        MIDI_CC_VOLUME (0 while muted, else the volume), so a synth that only
+        follows CC 7 is silenced too.  Allowed while ringing."""
+        from midi_ports import (MIDI_CC_MAX, MIDI_CC_MUTE, MIDI_CC_VOLUME,
+                                MIDI_MUTE_OFF, MIDI_MUTE_ON, MIDI_VOLUME_MIN)
+        if volume is not None:
+            self.midi_volume = max(MIDI_VOLUME_MIN, min(MIDI_CC_MAX, int(volume)))
+        if mute is not None:
+            self.midi_muted = bool(mute)
+        self.send_cc(MIDI_CC_MUTE, MIDI_MUTE_ON if self.midi_muted else MIDI_MUTE_OFF)
+        self.send_cc(MIDI_CC_VOLUME,
+                     MIDI_VOLUME_MIN if self.midi_muted else self.midi_volume)
+        return self.midi_volume, self.midi_muted
 
     def clock(self):
         """Sense loop, after the edges: drain any due delayed notes, and send

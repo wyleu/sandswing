@@ -1346,6 +1346,9 @@ class Concentrator:
             # channel->bell map (1..8) and per-channel MIDI delay_ms (0..2000)
             "bm": list(self.bell_map.bell_map) if getattr(self, "bell_map", None) is not None else list(DEFAULT_MAP),
             "bd": list(self.bell_map.delay_ms) if getattr(self, "bell_map", None) is not None else list(DEFAULT_DELAYS),
+            # Zynthian sound (tune.py midi_vol): volume 0..127 and mute, RAM only
+            "mv": self.ring.midi_volume,
+            "mm": self.ring.midi_muted,
         })
         st = getattr(self, "serial_tune", None)
         # the USB data port's command reader (tune.SerialTune.brief): lines

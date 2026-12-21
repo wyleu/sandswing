@@ -71,6 +71,31 @@ FIVE_PIN_DEFAULTS = {
 SHARED_KEYS = ("enabled", "channel", "notes", "stamp_sysex", "clock_s")
 OUT_ERR_LOG_EVERY = 100           # a port's send errors: logged on the 1st and every this many
 
+# Zynthian sound from the sandheads serial line ({"cmd":"midi_vol",...}, tune.py):
+# Control Changes on each port's own MIDI channel (midi.five_pin.channel /
+# midi.usb.channel), the channel the bells' notes go on.
+MIDI_CC_VOLUME = 7                # standard MIDI Channel Volume
+MIDI_CC_MUTE = 102                # undefined controller, for Zynthian MIDI-learn of its Main Mute
+MIDI_CC_MAX = 127                 # largest 7-bit controller value
+MIDI_VOLUME_MIN = 0
+MIDI_VOLUME_DEFAULT = 100         # at boot, before any midi_vol command (RAM only)
+MIDI_MUTE_ON = 127                # MIDI_CC_MUTE value: muted
+MIDI_MUTE_OFF = 0                 # MIDI_CC_MUTE value: not muted
+# MIDI_CC_MUTE is also heads_cc.CC_HEAD, but those reports go on USB MIDI channel
+# 16 only (heads_cc.CC_CHANNEL); the mute goes on the bells' channel.
+
+
+def cc_msg(cc, value):
+    """An adafruit_midi ControlChange (sent on the port's out_channel).  On a
+    host without adafruit_midi (tests) a ("cc", cc, value) tuple."""
+    cc &= MIDI_CC_MAX
+    value &= MIDI_CC_MAX
+    try:
+        from adafruit_midi.control_change import ControlChange
+    except ImportError:
+        return ("cc", cc, value)
+    return ControlChange(cc, value)
+
 
 def _midi_raw(cfg):
     if cfg is None:
@@ -192,6 +217,21 @@ class MidiOut:
                 self.stamp.stroke(ch + 1, t_ms)
             except Exception as e:       # MidiStamp guards its write; this is belt and braces
                 self._err("stamp", e)
+        return True
+
+    def send_cc(self, cc, value):
+        """One Control Change on this port's channel.  -> True if it went.
+        Never raises.  Skipped (counted) while the USB host is gone."""
+        if self.midi is None:
+            return False
+        if self.ready is not None and not self.ready():
+            self.skipped += 1
+            return False
+        try:
+            self.midi.send(cc_msg(cc, value))
+        except Exception as e:
+            self._err("cc", e)
+            return False
         return True
 
     def clock(self):

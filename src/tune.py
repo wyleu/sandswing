@@ -42,6 +42,7 @@ from signal_bands import COUNTS_PER_MA, FLOOR_COUNTS
 from adc_avg import paced_avg
 from threshold_refresh import clamp_duty, threshold_settings, _int
 from ring import FULL
+from midi_ports import MIDI_CC_MAX, MIDI_VOLUME_MIN
 from stuck import StuckWatch
 from pt_level import light_lowers
 from bench_lease import ADJ_QUIET, ADJ_STUCK, ADJ_BENCH   # Tuner.adjust_via's answers
@@ -147,7 +148,7 @@ ERR_CHARS = 80
 # 1-based channels stuck.py calls stuck now (held / flickering, not a bell)
 BRIEF_KEYS = ("lines", "align", "bad", "errors", "last_error", "burst_us", "stuck")
 
-KNOWN_CMDS = ("tune", "drive", "tune_get", "bellmap")
+KNOWN_CMDS = ("tune", "drive", "tune_get", "bellmap", "midi_vol")
 CHATTER_OPS = ("start", "stop", "report")
 ALIGN_MARK = '"align"'          # a line naming it goes to align_scope (cmd "align")
 # keys allowed on a command besides cmd (and ch, which is handled separately)
@@ -155,6 +156,7 @@ _TUNE_KEYS = frozenset(("cmd", "ch", "thr", "thr_step"))
 _DRIVE_KEYS = frozenset(("cmd", "ch", "drive", "drive_step"))
 _GET_KEYS = frozenset(("cmd", "ch"))
 _BELLMAP_KEYS = frozenset(("cmd", "map", "delay_ms"))
+_MIDI_VOL_KEYS = frozenset(("cmd", "volume", "mute"))
 
 
 def _float(v, default):
@@ -289,6 +291,23 @@ def parse_command(text, n_channels):
         bmap = validate_map(d["map"])
         delays = validate_delays(d.get("delay_ms"))
         return "bellmap", None, None, (bmap, delays)
+    if cmd == "midi_vol":
+        # {"cmd":"midi_vol","volume":0..127,"mute":true|false}: either or both
+        if keys - _MIDI_VOL_KEYS:
+            raise ValueError("unknown key")
+        if "volume" not in d and "mute" not in d:
+            raise ValueError("no volume or mute")
+        volume = mute = None
+        if "volume" in d:
+            volume = d["volume"]
+            if isinstance(volume, bool) or not isinstance(volume, int) \
+                    or not MIDI_VOLUME_MIN <= volume <= MIDI_CC_MAX:
+                raise ValueError("bad volume")
+        if "mute" in d:
+            mute = d["mute"]
+            if not isinstance(mute, bool):
+                raise ValueError("bad mute")
+        return "midi_vol", None, None, (volume, mute)
     ch = _ch(d.get("ch"), n_channels)
     if cmd == "tune":
         if keys - _TUNE_KEYS:
@@ -576,12 +595,27 @@ class Tuner:
             return self._get(ch)
         if cmd == "bellmap":
             return self._set_bellmap(value)
+        if cmd == "midi_vol":
+            return self._set_midi_vol(value)   # never refused: muting while ringing matters
         why = self._refuse(cmd, ch, now)
         if why is not None:
             return self._ack(cmd, ch, False, why)
         if field in ("thr", "thr_step", "thr_big"):
             return self._set_thr(ch, field, value, now)
         return self._set_drive(ch, field, value, now)
+
+    def _set_midi_vol(self, value):
+        """Zynthian volume / mute: Ring sends CC 102 (mute) and CC 7 (volume)
+        on every MIDI output.  Allowed while the tower is ringing.  RAM only."""
+        volume, mute = value
+        rg = self._ring()
+        if rg is None:
+            return self._ack("midi_vol", None, False, "no ring")
+        vol, muted = rg.set_midi_vol(volume, mute)
+        ack = self._ack("midi_vol", None, True, None)
+        ack["volume"] = vol
+        ack["mute"] = muted
+        return ack
 
     def _set_bellmap(self, value):
         bmap, delays = value
