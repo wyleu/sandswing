@@ -421,12 +421,12 @@ class Ring:
         volume slider never sends MIDI_CC_MUTE (which Zynthian MIDI-learn
         could take for something else):
           only the volume changed -> MIDI_CC_VOLUME only
-          only the mute changed   -> MIDI_CC_MUTE only
+          only the mute changed   -> MIDI_CC_MUTE, then MIDI_CC_VOLUME (reconfirm)
           both changed            -> MIDI_CC_MUTE, then MIDI_CC_VOLUME
           nothing changed         -> nothing
-        force=True (startup / resync) sends both whatever changed.
-        MIDI_CC_VOLUME is 0 while muted, else the volume, so a synth that
-        only follows CC 7 is silenced too.  Allowed while ringing."""
+        force=True (startup / resync) sends both.
+        CC 7 is always the real pointer volume (never forced to 0 by mute).
+        Allowed while ringing."""
         from midi_ports import (MIDI_CC_MAX, MIDI_CC_MUTE, MIDI_CC_VOLUME,
                                 MIDI_MUTE_OFF, MIDI_MUTE_ON, MIDI_VOLUME_MIN)
         was_vol, was_muted = self.midi_volume, self.midi_muted
@@ -438,9 +438,10 @@ class Ring:
         mute_changed = self.midi_muted != was_muted
         if force or mute_changed:
             self.send_cc(MIDI_CC_MUTE, MIDI_MUTE_ON if self.midi_muted else MIDI_MUTE_OFF)
-        if force or vol_changed:
-            self.send_cc(MIDI_CC_VOLUME,
-                         MIDI_VOLUME_MIN if self.midi_muted else self.midi_volume)
+            # reconfirm the current pointer volume after any mute change
+            self.send_cc(MIDI_CC_VOLUME, self.midi_volume)
+        elif force or vol_changed:
+            self.send_cc(MIDI_CC_VOLUME, self.midi_volume)
         return self.midi_volume, self.midi_muted
 
     def midi_busy(self):
